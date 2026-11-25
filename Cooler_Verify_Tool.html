@@ -189,6 +189,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   .tab-panel{animation:cardIn .5s cubic-bezier(.2,.8,.2,1) both}
   td.wrap{white-space:normal;min-width:220px;word-break:break-word;color:#c3cede}
   td.num{font-variant-numeric:tabular-nums;text-align:right}
+  .modesel{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+  .modesel select{font:inherit;font-size:12.5px;color:var(--text);background:rgba(15,23,42,.85);border:1px solid var(--line);border-radius:10px;padding:9px 10px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -250,16 +252,23 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   <div class="tab-panel" id="panel-dms" style="display:none">
     <div class="card" id="dms-card1">
       <h2><span class="num">1</span> NẠP FILE JSON (DMS PAYLOAD)</h2>
-      <div style="display:inline-block;margin-left:10px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:linear-gradient(135deg,#22d3ee,#0ea5e9);color:#fff;letter-spacing:.03em">BẢN v2 · Tên cột NGẮN</div>
+      <div style="display:inline-block;margin-left:10px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:linear-gradient(135deg,#22d3ee,#0ea5e9);color:#fff;letter-spacing:.03em">BẢN v3 · GỘP 1 SHEET</div>
       <label class="drop" id="dms-drop">
         <span class="cube">🔁</span>
         <b>Kéo thả một hoặc nhiều file .json vào đây</b>
-        <span>Mỗi trường dữ liệu thành 1 cột — mỗi mảng (OrderItems, sODetailsC3, dMSSIDetailsC2…) được tách thành 1 sheet riêng, nối với đơn hàng bằng cột Order_Ref</span>
+        <span>Toàn bộ dữ liệu vào 1 sheet, mỗi đơn 1 dòng; các mảng (OrderItems, sODetailsC3, dMSSIDetailsC2…) trải ngang thành cột đánh số [1], [2]… — header giữ nguyên tên trường trong payload</span>
         <input type="file" id="dms-file" accept=".json,application/json" multiple>
       </label>
       <div class="row">
         <button class="btn" id="dms-export" disabled>⬇️&nbsp; Export Excel</button>
         <button class="btn ghost" id="dms-clear" disabled>✕&nbsp; Xóa dữ liệu</button>
+        <label class="modesel">Kiểu xuất
+          <select id="dms-mode">
+            <option value="wide" selected>1 sheet – 1 đơn 1 dòng</option>
+            <option value="single">1 sheet – mỗi phần tử mảng 1 dòng</option>
+            <option value="multi">Nhiều sheet – mỗi mảng 1 sheet</option>
+          </select>
+        </label>
         <span id="dms-fileName"></span>
       </div>
       <div class="progress" id="dms-progress">
@@ -565,6 +574,66 @@ $('btnExport').addEventListener('click', () => {
     row[prefix] = d;
   }
 
+  /* ---- Chế độ 1 SHEET: dòng đơn hàng + ngay dưới là từng phần tử mảng (không nhân chéo) ---- */
+  const KA = '\u0001arr', KL = '\u0001loc';
+  function walk1(d, prefix, row, ctx, apath, loc, kids){
+    if (d === null || d === undefined) { row[prefix] = ''; return; }
+    if (Array.isArray(d)) {
+      if (!d.length) { row[prefix] = ''; return; }
+      if (d.every(x => x === null || typeof x !== 'object')) { row[prefix] = d.join(', '); return; }
+      const last = apath.split('.').pop();
+      d.forEach((it, i) => {
+        const r = {}; r[KF] = ctx.file; r[KR] = ctx.ref; r[KA] = apath;
+        r[KL] = (loc ? loc + ' › ' : '') + last + '[' + (i + 1) + ']';
+        const sub = [];
+        if (it !== null && typeof it === 'object') walk1(it, '', r, ctx, apath, r[KL], sub); else r['value'] = it;
+        kids.push(r); for (const s of sub) kids.push(s);
+      });
+      return;
+    }
+    if (typeof d === 'object') {
+      for (const k of Object.keys(d)) walk1(d[k], prefix ? prefix + '.' + k : k, row, ctx, apath ? apath + '.' + k : k, loc, kids);
+      return;
+    }
+    row[prefix] = d;
+  }
+
+  /* ---- Chế độ 1 ĐƠN = 1 DÒNG: mảng trải ngang thành cột có chỉ số [1], [2]… ---- */
+  function walkWide(d, path, tpl, row, reg){
+    if (d === null || d === undefined) { put(path, tpl, '', row, reg); return; }
+    if (Array.isArray(d)) {
+      if (!d.length) { put(path, tpl, '', row, reg); return; }
+      if (d.every(x => x === null || typeof x !== 'object')) { put(path, tpl, d.join(', '), row, reg); return; }
+      d.forEach((it, i) => walkWide(it, path + '[' + (i + 1) + ']', tpl + '[]', row, reg));
+      return;
+    }
+    if (typeof d === 'object') {
+      for (const k of Object.keys(d)) walkWide(d[k], path ? path + '.' + k : k, tpl ? tpl + '.' + k : k, row, reg);
+      return;
+    }
+    put(path, tpl, d, row, reg);
+  }
+  function put(path, tpl, v, row, reg){
+    row[path] = v;
+    if (!reg.cols.has(path)) {
+      // ghi nhận thứ tự xuất hiện của từng tiền tố "khuôn" (bỏ chỉ số) để sắp cột theo cấu trúc payload
+      const segs = path.match(/[^.\[\]]+(?:\[\d+\])*/g) || [path];
+      let tp = '';
+      const key = [];
+      for (const s of segs) {
+        const m = /^([^\[]+)((?:\[\d+\])*)$/.exec(s);
+        const name = m ? m[1] : s;
+        const idx = m && m[2] ? m[2].match(/\d+/g).map(Number) : [];
+        tp = tp ? tp + '.' + name : name;
+        if (!reg.rank.has(tp)) reg.rank.set(tp, reg.rank.size);
+        key.push(reg.rank.get(tp));
+        for (const n of idx) key.push(-1, n);   // -1 tách tên và chỉ số
+        key.push(-2);
+      }
+      reg.cols.set(path, key);
+    }
+  }
+
   function dmsLoadFiles(fileList){
     const files = Array.from(fileList);
     dmsFileCount = files.length;
@@ -574,32 +643,120 @@ $('btnExport').addEventListener('click', () => {
     dmsSetProgress(10, 'Đang đọc ' + files.length + ' file…');
     const t0 = performance.now();
     let processed = 0, failed = 0;
-    const store = new Map(); getSheet(store, '');   // sheet gốc luôn đứng đầu
+    const recs = [];
     files.forEach(file => {
       const rd = new FileReader();
       rd.onload = () => {
         try {
           const data = JSON.parse(rd.result);
           const base = file.name.replace(/\.json$/i, '');
-          const root = Array.isArray(data) ? data : [data];
-          root.forEach((o, i) => {
-            const isObj = o !== null && typeof o === 'object' && !Array.isArray(o);
-            let ref = i + 1;
-            if (isObj) { if (o.OrderNumber != null) ref = o.OrderNumber; else if (o.id != null) ref = o.id; }
-            const row = {}; row[KF] = base;
-            if (isObj) walk(o, '', '', row, { store: store, file: base, ref: ref }); else row['value'] = o;
-            addRow(getSheet(store, ''), row);
-          });
+          (Array.isArray(data) ? data : [data]).forEach((o, i) => recs.push({ file: base, o: o, i: i }));
         } catch(e) {
           failed++;
           dmsShowMsg('err', '❌ ' + file.name + ': ' + e.message);
         }
         processed++;
-        dmsSetProgress(10 + processed/files.length*55, 'Đã đọc ' + processed + '/' + files.length + ' file…');
-        if (processed === files.length) dmsFinish(store, t0, failed);
+        dmsSetProgress(10 + processed/files.length*50, 'Đã đọc ' + processed + '/' + files.length + ' file…');
+        if (processed === files.length) { dmsRecs = recs; setTimeout(() => dmsProcess(t0, failed), 20); }
       };
       rd.readAsText(file, 'utf-8');
     });
+  }
+
+  let dmsRecs = [];
+  const refOf = rec => { const o = rec.o; if (o && typeof o === 'object' && !Array.isArray(o)) { if (o.OrderNumber != null) return o.OrderNumber; if (o.id != null) return o.id; } return rec.i + 1; };
+  function dmsProcess(t0, failed){
+    dmsSetProgress(65, 'Đang chuyển dữ liệu…');
+    if (dms('dms-mode').value === 'multi') {
+      const store = new Map(); getSheet(store, '');
+      for (const rec of dmsRecs) {
+        const o = rec.o, isObj = o !== null && typeof o === 'object' && !Array.isArray(o);
+        const row = {}; row[KF] = rec.file;
+        if (isObj) walk(o, '', '', row, { store: store, file: rec.file, ref: refOf(rec) }); else row['value'] = o;
+        addRow(getSheet(store, ''), row);
+      }
+      dmsFinish(store, t0, failed);
+      return;
+    }
+    if (dms('dms-mode').value === 'wide') {
+      const reg = { cols: new Map(), rank: new Map() };
+      const rows = [];
+      for (const rec of dmsRecs) {
+        const o = rec.o, row = {};
+        if (o !== null && typeof o === 'object' && !Array.isArray(o)) walkWide(o, '', '', row, reg); else row['value'] = o;
+        row['\u0001file'] = rec.file;
+        rows.push(row);
+      }
+      const cmp = (a, b) => { const x = reg.cols.get(a), y = reg.cols.get(b); for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i]; return x.length - y.length; };
+      const dataCols = Array.from(reg.cols.keys()).sort(cmp);
+      let fileCol = 'SourceFile'; while (reg.cols.has(fileCol)) fileCol = '_' + fileCol;
+      const outRows = rows.map(r => { r[fileCol] = r['\u0001file']; delete r['\u0001file']; return r; });
+      const columns = [fileCol].concat(dataCols);
+      if (columns.length > 16384) {
+        dmsHideProgress();
+        dmsShowMsg('err', '❌ Dữ liệu cần ' + columns.length.toLocaleString('en-US') + ' cột, vượt giới hạn 16.384 cột của Excel. Hãy chọn kiểu "1 sheet – mỗi phần tử mảng 1 dòng".');
+        return;
+      }
+      const onIdx = dataCols.indexOf('OrderNumber');
+      dmsSheets = [{ name: 'Data', columns: columns, rows: outRows, freezeCols: onIdx >= 0 && onIdx < 10 ? onIdx + 2 : 1, filter: true }];
+      dmsActive = 0;
+      const secs = ((performance.now() - t0)/1000).toFixed(2);
+      dms('dms-stFiles').textContent = dmsFileCount;
+      dms('dms-stRows').textContent = outRows.length.toLocaleString('en-US');
+      dms('dms-stCols').textContent = '1';
+      dms('dms-stTime').textContent = secs + 's';
+      dms('dms-stats').style.display = 'flex';
+      dms('dms-export').disabled = outRows.length === 0;
+      dms('dms-clear').disabled = false;
+      setTimeout(() => {
+        dmsRenderPreview();
+        dmsSetProgress(100, 'Hoàn tất');
+        setTimeout(dmsHideProgress, 400);
+        let msg = '✅ Đã chuyển <b>' + outRows.length + '</b> đơn → <b>1</b> sheet, <b>1 đơn = 1 dòng</b>, <b>' + columns.length.toLocaleString('en-US') + '</b> cột trong <b>' + secs + 's</b>.<br>' +
+          '<span style="opacity:.8">Header giữ nguyên tên trường trong payload; phần tử mảng đánh số [1], [2]… theo thứ tự trong JSON.</span>';
+        if (failed) msg += '<br>⚠️ ' + failed + ' file lỗi, đã bỏ qua.';
+        dmsShowMsg('ok', msg);
+      }, 30);
+      return;
+    }
+    /* 1 sheet – mỗi phần tử mảng 1 dòng */
+    const cols = [], seen = new Set(), rows = [];
+    const push = r => { for (const k in r) if (!seen.has(k)) { seen.add(k); cols.push(k); } rows.push(r); };
+    for (const rec of dmsRecs) {
+      const o = rec.o, isObj = o !== null && typeof o === 'object' && !Array.isArray(o);
+      const row = {}; row[KF] = rec.file; row[KR] = refOf(rec); row[KA] = ''; row[KL] = '';
+      const kids = [];
+      if (isObj) walk1(o, '', row, { file: rec.file, ref: row[KR] }, '', '', kids); else row['value'] = o;
+      push(row); for (const k of kids) push(k);
+    }
+    // Header = đúng đường dẫn trường trong payload (không rút gọn, không đổi tên)
+    for (const r of rows) if (!r[KA]) r[KA] = '(root)';
+    const INT = { [KF]: 'SourceFile', [KR]: 'Order_Ref', [KA]: 'Array_Path', [KL]: 'Array_Index' };
+    const dataCols = cols.filter(c => !INT[c]);
+    const disp = {}, taken = new Set(dataCols);
+    for (const c of dataCols) disp[c] = c;
+    const ordered = [KF, KR, KA, KL].concat(dataCols);
+    for (const c of [KF, KR, KA, KL]) { let d = INT[c], b = d, i = 2; while (taken.has(d)) d = b + '_' + i++; taken.add(d); disp[c] = d; }
+    const outRows = rows.map(r => { const x = {}; for (const k in r) x[disp[k]] = r[k]; return x; });
+    dmsSheets = [{ name: 'Data', columns: ordered.map(c => disp[c]), rows: outRows, freezeCols: 4, filter: true }];
+    dmsActive = 0;
+    const secs = ((performance.now() - t0)/1000).toFixed(2);
+    dms('dms-stFiles').textContent = dmsFileCount;
+    dms('dms-stRows').textContent = outRows.length.toLocaleString('en-US');
+    dms('dms-stCols').textContent = '1';
+    dms('dms-stTime').textContent = secs + 's';
+    dms('dms-stats').style.display = 'flex';
+    dms('dms-export').disabled = outRows.length === 0;
+    dms('dms-clear').disabled = false;
+    setTimeout(() => {
+      dmsRenderPreview();
+      dmsSetProgress(100, 'Hoàn tất');
+      setTimeout(dmsHideProgress, 400);
+      let msg = '✅ Đã chuyển <b>' + dmsRecs.length + '</b> đơn → <b>1</b> sheet, <b>' + outRows.length.toLocaleString('en-US') + '</b> dòng × <b>' + ordered.length + '</b> cột trong <b>' + secs + 's</b>.<br>' +
+        '<span style="opacity:.8">Header giữ nguyên tên trường trong payload. Lọc cột Array_Path để xem riêng từng mảng.</span>';
+      if (failed) msg += '<br>⚠️ ' + failed + ' file lỗi, đã bỏ qua.';
+      dmsShowMsg('ok', msg);
+    }, 30);
   }
 
   function shortestUniqueKeys(paths){
@@ -690,18 +847,22 @@ $('btnExport').addEventListener('click', () => {
     });
     const sh = dmsSheets[dmsActive];
     if (!sh) return;
+    const PCOLS = 300;
+    const pcols = sh.columns.length > PCOLS ? sh.columns.slice(0, PCOLS) : sh.columns;
     let th = '<tr>';
-    sh.columns.forEach(c => { th += '<th>' + esc(c) + '</th>'; });
+    pcols.forEach(c => { th += '<th>' + esc(c) + '</th>'; });
+    if (sh.columns.length > PCOLS) th += '<th>… +' + (sh.columns.length - PCOLS).toLocaleString('en-US') + ' cột (xem đủ trong file Excel)</th>';
     dms('dms-thead').innerHTML = th + '</tr>';
     const limit = Math.min(sh.rows.length, PREVIEW_LIMIT);
     let html = '';
     for (let i = 0; i < limit; i++) {
       const r = sh.rows[i];
       html += '<tr>';
-      for (const c of sh.columns) {
+      for (const c of pcols) {
         const v = r[c];
         html += '<td' + (typeof v === 'number' ? ' class="num"' : '') + '>' + esc(v) + '</td>';
       }
+      if (sh.columns.length > PCOLS) html += '<td></td>';
       html += '</tr>';
     }
     const tbody = dms('dms-tbody');
@@ -717,7 +878,7 @@ $('btnExport').addEventListener('click', () => {
   }
 
   dms('dms-clear').addEventListener('click', () => {
-    dmsSheets = []; dmsActive = 0;
+    dmsSheets = []; dmsActive = 0; dmsRecs = [];
     dms('dms-stabs').innerHTML = '';
     dms('dms-thead').innerHTML = ''; dms('dms-tbody').innerHTML = '';
     dms('dms-card2').style.display = 'none';
@@ -780,13 +941,14 @@ $('btnExport').addEventListener('click', () => {
 
   function* _oneChunk(str){ yield str; }
 
-  function* _sheetChunks(cols, colKeys, cl, widths, rows, from, to, st){
+  function* _sheetChunks(cols, colKeys, cl, widths, rows, from, to, st, fz, filt){
+    fz = fz || 1;
     const nc = cols.length;
     const nRows = to - from;
     let h = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
       '<dimension ref="A1:' + cl[nc - 1] + (nRows + 1) + '"/>' +
-      '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>' +
+      '<sheetViews><sheetView workbookViewId="0"><pane xSplit="' + fz + '" ySplit="1" topLeftCell="' + cl[Math.min(fz, nc - 1)] + '2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>' +
       '<sheetFormatPr defaultRowHeight="15"/><cols>';
     for (let c = 0; c < nc; c++) h += '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + widths[c] + '" customWidth="1"/>';
     h += '</cols><sheetData><row r="1">';
@@ -816,7 +978,7 @@ $('btnExport').addEventListener('click', () => {
       buf.push(x); len += x.length;
       if (len >= XLSX_CHUNK) { st.row = i + 1; yield buf.join(''); buf = []; len = 0; }
     }
-    buf.push('</sheetData></worksheet>');
+    buf.push('</sheetData>' + (filt ? '<autoFilter ref="A1:' + cl[nc - 1] + (nRows + 1) + '"/>' : '') + '</worksheet>');
     st.row = to;
     yield buf.join('');
   }
@@ -912,7 +1074,7 @@ $('btnExport').addEventListener('click', () => {
       for (let p = 0; p < nParts; p++) {
         const from = p * XLSX_MAX_ROWS, to = Math.min(sh.rows.length, from + XLSX_MAX_ROWS);
         const nm = p === 0 ? sh.name : sh.name.slice(0, 28) + '_' + (p + 1);
-        phys.push({ name: nm, columns: sh.columns, cl: cl, widths: widths, rows: sh.rows, from: from, to: to });
+        phys.push({ name: nm, columns: sh.columns, cl: cl, widths: widths, rows: sh.rows, from: from, to: to, fz: sh.freezeCols, filt: sh.filter });
       }
       total += sh.rows.length;
     }
@@ -966,7 +1128,7 @@ $('btnExport').addEventListener('click', () => {
       const P = phys[s];
       const sst = { row: 0, truncated: 0, base: P.from };
       entries.push({ name: 'xl/worksheets/sheet' + (s + 1) + '.xml', gen: (function*(){
-        yield* _sheetChunks(P.columns, P.columns, P.cl, P.widths, P.rows, P.from, P.to, sst);
+        yield* _sheetChunks(P.columns, P.columns, P.cl, P.widths, P.rows, P.from, P.to, sst, P.fz, P.filt);
         st.truncated += sst.truncated; sst.truncated = 0;
       })(), sst });
     }
@@ -983,6 +1145,12 @@ $('btnExport').addEventListener('click', () => {
     return { blob: res.blob, sheets: nSheets, truncated: st.truncated, compressed: res.compressed };
   }
 
+
+  dms('dms-mode').addEventListener('change', () => {
+    if (!dmsRecs.length) return;
+    dmsSetProgress(50, 'Đang dựng lại…');
+    setTimeout(() => dmsProcess(performance.now(), 0), 20);
+  });
 
   dms('dms-export').addEventListener('click', async () => {
     if (!dmsSheets.length) return;
