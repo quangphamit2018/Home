@@ -154,6 +154,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   .note.err{display:block;background:rgba(248,113,113,.09);border:1px solid rgba(248,113,113,.35);color:#fecaca}
 
   /* ===== Table ===== */
+  .stabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+  .stab{font:inherit;font-size:12px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--glass);color:var(--muted);cursor:pointer}
+  .stab:hover{color:var(--text)}
+  .stab.active{color:#fff;border-color:transparent;background:linear-gradient(135deg,var(--blue),var(--cyan))}
   .tblwrap{max-height:540px;overflow:auto;border-radius:14px;border:1px solid var(--line);transform:translateZ(10px)}
   .tblwrap::-webkit-scrollbar{width:10px;height:10px}
   .tblwrap::-webkit-scrollbar-thumb{background:rgba(148,163,184,.25);border-radius:99px}
@@ -250,7 +254,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       <label class="drop" id="dms-drop">
         <span class="cube">🔁</span>
         <b>Kéo thả một hoặc nhiều file .json vào đây</b>
-        <span>Mỗi trường dữ liệu thành 1 cột — các mảng (OrderItems, sODetailsC3, dMSPIDetails, GRNDetails…) được trải thành nhiều dòng</span>
+        <span>Mỗi trường dữ liệu thành 1 cột — mỗi mảng (OrderItems, sODetailsC3, dMSSIDetailsC2…) được tách thành 1 sheet riêng, nối với đơn hàng bằng cột Order_Ref</span>
         <input type="file" id="dms-file" accept=".json,application/json" multiple>
       </label>
       <div class="row">
@@ -266,13 +270,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       <div class="stats" id="dms-stats">
         <div class="stat"><b id="dms-stFiles">0</b>Số file</div>
         <div class="stat"><b id="dms-stRows">0</b>Số dòng</div>
-        <div class="stat"><b id="dms-stCols">0</b>Số cột</div>
+        <div class="stat"><b id="dms-stCols">0</b>Số sheet</div>
         <div class="stat"><b id="dms-stTime">0s</b>Thời gian xử lý</div>
       </div>
     </div>
 
     <div class="card" id="dms-card2" style="display:none">
       <h2><span class="num">2</span> XEM TRƯỚC DỮ LIỆU</h2>
+      <div id="dms-stabs" class="stabs"></div>
       <div class="tblwrap">
         <table>
           <thead id="dms-thead"></thead>
@@ -491,8 +496,8 @@ $('btnExport').addEventListener('click', () => {
 
 /* ===== DMS Payload Tab ===== */
 (function(){
-  let dmsRows = [];
-  let dmsColumns = [];
+  let dmsSheets = [];   // [{name, columns, rows}]
+  let dmsActive = 0;
   let dmsFileCount = 0;
   let dmsSourceName = 'data';
   const dms = id => document.getElementById(id);
@@ -529,32 +534,35 @@ $('btnExport').addEventListener('click', () => {
     m.innerHTML = html;
   }
 
-  /* Recursive flatten: each leaf field -> column; arrays explode into rows (cartesian product) */
-  function flattenRows(data, prefix){
-    if (data === null || data === undefined) return [{ [prefix]: '' }];
-    if (Array.isArray(data)) {
-      if (data.length === 0) return [{ [prefix]: '' }];
-      if (data.every(d => d === null || typeof d !== 'object')) {
-        return [{ [prefix]: data.join(', ') }];
-      }
-      let out = [];
-      for (const item of data) out = out.concat(flattenRows(item, prefix));
-      return out;
+  /* ---- Tách JSON thành nhiều sheet: mỗi mảng object = 1 sheet riêng (KHÔNG nhân chéo) ---- */
+  const KF = '\u0001file', KR = '\u0001ref', KI = '\u0001idx';
+  function getSheet(store, path){
+    let s = store.get(path);
+    if (!s) { s = { cols: [], seen: new Set(), rows: [] }; store.set(path, s); }
+    return s;
+  }
+  function addRow(sh, row){
+    for (const k in row) if (!sh.seen.has(k)) { sh.seen.add(k); sh.cols.push(k); }
+    sh.rows.push(row);
+  }
+  function walk(d, prefix, full, row, ctx){
+    if (d === null || d === undefined) { row[prefix] = ''; return; }
+    if (Array.isArray(d)) {
+      if (!d.length) { row[prefix] = ''; return; }
+      if (d.every(x => x === null || typeof x !== 'object')) { row[prefix] = d.join(', '); return; }
+      const sh = getSheet(ctx.store, full);
+      d.forEach((it, i) => {
+        const r = {}; r[KF] = ctx.file; r[KR] = ctx.ref; r[KI] = i + 1;
+        if (it !== null && typeof it === 'object') walk(it, '', full, r, ctx); else r['value'] = it;
+        addRow(sh, r);
+      });
+      return;
     }
-    if (typeof data === 'object') {
-      const keys = Object.keys(data);
-      if (keys.length === 0) return [{ [prefix]: '' }];
-      let base = [{}];
-      for (const k of keys) {
-        const childKey = prefix ? prefix + '.' + k : k;
-        const childRows = flattenRows(data[k], childKey);
-        const merged = [];
-        for (const b of base) for (const c of childRows) merged.push(Object.assign({}, b, c));
-        base = merged;
-      }
-      return base;
+    if (typeof d === 'object') {
+      for (const k of Object.keys(d)) walk(d[k], prefix ? prefix + '.' + k : k, full ? full + '.' + k : k, row, ctx);
+      return;
     }
-    return [{ [prefix]: data }];
+    row[prefix] = d;
   }
 
   function dmsLoadFiles(fileList){
@@ -566,19 +574,21 @@ $('btnExport').addEventListener('click', () => {
     dmsSetProgress(10, 'Đang đọc ' + files.length + ' file…');
     const t0 = performance.now();
     let processed = 0, failed = 0;
-    const allRows = [];
-    const order = []; const seen = new Set();
+    const store = new Map(); getSheet(store, '');   // sheet gốc luôn đứng đầu
     files.forEach(file => {
       const rd = new FileReader();
       rd.onload = () => {
         try {
           const data = JSON.parse(rd.result);
-          const rows = flattenRows(data, '');
           const base = file.name.replace(/\.json$/i, '');
-          rows.forEach(r => {
-            r['__SourceFile'] = base;
-            for (const k in r) if (!seen.has(k)) { seen.add(k); order.push(k); }
-            allRows.push(r);
+          const root = Array.isArray(data) ? data : [data];
+          root.forEach((o, i) => {
+            const isObj = o !== null && typeof o === 'object' && !Array.isArray(o);
+            let ref = i + 1;
+            if (isObj) { if (o.OrderNumber != null) ref = o.OrderNumber; else if (o.id != null) ref = o.id; }
+            const row = {}; row[KF] = base;
+            if (isObj) walk(o, '', '', row, { store: store, file: base, ref: ref }); else row['value'] = o;
+            addRow(getSheet(store, ''), row);
           });
         } catch(e) {
           failed++;
@@ -586,10 +596,7 @@ $('btnExport').addEventListener('click', () => {
         }
         processed++;
         dmsSetProgress(10 + processed/files.length*55, 'Đã đọc ' + processed + '/' + files.length + ' file…');
-        if (processed === files.length) {
-          const cols = ['__SourceFile'].concat(order.filter(k => k !== '__SourceFile'));
-          dmsFinish(allRows, cols, t0, failed);
-        }
+        if (processed === files.length) dmsFinish(store, t0, failed);
       };
       rd.readAsText(file, 'utf-8');
     });
@@ -614,75 +621,104 @@ $('btnExport').addEventListener('click', () => {
     }
     return map;
   }
-  function dmsFinish(allRows, cols, t0, failed){
-    const fullCols = cols.filter(k => k !== '__SourceFile');
-    const shortMap = shortestUniqueKeys(fullCols);
-    dmsRows = allRows.map(r => {
-      const nr = {};
-      for (const k in r) nr[k === '__SourceFile' ? '__SourceFile' : (shortMap[k] || k)] = r[k];
-      return nr;
-    });
-    dmsColumns = ['SourceFile'].concat(fullCols.map(p => shortMap[p] || p));
+
+  function dmsFinish(store, t0, failed){
+    const used = new Set();
+    const mkName = raw => {
+      let n = String(raw).replace(/[\\\/?*\[\]:]/g, '_').replace(/\./g, '_').replace(/^'+|'+$/g, '') || 'Sheet';
+      if (n.length > 31) n = n.slice(-31);
+      let b = n, i = 2;
+      while (used.has(b.toLowerCase())) { const suf = '_' + i++; b = n.slice(0, 31 - suf.length) + suf; }
+      used.add(b.toLowerCase());
+      return b;
+    };
+    const paths = Array.from(store.keys()).filter(p => p !== '' && store.get(p).rows.length);
+    const nameMap = paths.length ? shortestUniqueKeys(paths) : {};
+    const entries = [['Orders', store.get('')]].concat(paths.map(p => [nameMap[p], store.get(p)]));
+    const INT = { [KF]: 'SourceFile', [KR]: 'Order_Ref', [KI]: 'Row_No' };
+    dmsSheets = [];
+    let totalRows = 0;
+    for (const [nm, sh] of entries) {
+      if (!sh.rows.length) continue;
+      const dataCols = sh.cols.filter(c => !INT[c]);
+      const sm = dataCols.length ? shortestUniqueKeys(dataCols) : {};
+      const disp = {}, taken = new Set();
+      for (const c of sh.cols) {
+        let d = INT[c] || sm[c] || c, b = d, i = 2;
+        while (taken.has(d)) d = b + '_' + i++;
+        taken.add(d); disp[c] = d;
+      }
+      const rows = sh.rows.map(r => { const o = {}; for (const k in r) o[disp[k]] = r[k]; return o; });
+      dmsSheets.push({ name: mkName(nm), columns: sh.cols.map(c => disp[c]), rows: rows });
+      totalRows += rows.length;
+    }
+    dmsActive = 0;
     const secs = ((performance.now() - t0)/1000).toFixed(2);
     dms('dms-stFiles').textContent = dmsFileCount;
-    dms('dms-stRows').textContent = allRows.length;
-    dms('dms-stCols').textContent = dmsColumns.length;
+    dms('dms-stRows').textContent = totalRows.toLocaleString('en-US');
+    dms('dms-stCols').textContent = dmsSheets.length;
     dms('dms-stTime').textContent = secs + 's';
     dms('dms-stats').style.display = 'flex';
-    dms('dms-export').disabled = allRows.length === 0;
+    dms('dms-export').disabled = totalRows === 0;
     dms('dms-clear').disabled = false;
     dmsSetProgress(80, 'Đang vẽ bảng xem trước…');
     setTimeout(() => {
       dmsRenderPreview();
       dmsSetProgress(100, 'Hoàn tất');
       setTimeout(dmsHideProgress, 400);
-      let msg = '✅ Đã đọc <b>' + dmsFileCount + '</b> file, <b>' + allRows.length + '</b> dòng, <b>' + dmsColumns.length + '</b> cột trong <b>' + secs + 's</b>.';
+      let msg = '✅ Đã đọc <b>' + dmsFileCount + '</b> file → <b>' + dmsSheets.length + '</b> sheet, <b>' + totalRows.toLocaleString('en-US') + '</b> dòng trong <b>' + secs + 's</b>.<br>' +
+        '<span style="opacity:.8">' + dmsSheets.map(s => esc(s.name) + ' (' + s.rows.length.toLocaleString('en-US') + ')').join(' · ') + '</span>';
       if (failed) msg += '<br>⚠️ ' + failed + ' file lỗi, đã bỏ qua.';
       dmsShowMsg('ok', msg);
     }, 30);
   }
 
-  const PREVIEW_LIMIT = 300;
+  const PREVIEW_LIMIT = 200;
   function esc(s){
     return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return c==='&'?'&amp;':c==='<'?'&lt;':c==='>'?'&gt;':'&quot;'; });
   }
   function dmsRenderPreview(){
-    const thead = dms('dms-thead');
-    const tbody = dms('dms-tbody');
+    const tabs = dms('dms-stabs');
+    tabs.innerHTML = '';
+    dmsSheets.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'stab' + (i === dmsActive ? ' active' : '');
+      b.textContent = s.name + ' · ' + s.rows.length.toLocaleString('en-US');
+      b.addEventListener('click', () => { dmsActive = i; dmsRenderPreview(); });
+      tabs.appendChild(b);
+    });
+    const sh = dmsSheets[dmsActive];
+    if (!sh) return;
     let th = '<tr>';
-    dmsColumns.forEach(c => { th += '<th>' + esc(c) + '</th>'; });
-    th += '</tr>';
-    thead.innerHTML = th;
-    const limit = Math.min(dmsRows.length, PREVIEW_LIMIT);
+    sh.columns.forEach(c => { th += '<th>' + esc(c) + '</th>'; });
+    dms('dms-thead').innerHTML = th + '</tr>';
+    const limit = Math.min(sh.rows.length, PREVIEW_LIMIT);
     let html = '';
     for (let i = 0; i < limit; i++) {
-      const r = dmsRows[i];
+      const r = sh.rows[i];
       html += '<tr>';
-      for (const c of dmsColumns) {
-        const key = c === 'SourceFile' ? '__SourceFile' : c;
-        const v = r[key];
-        const cls = (typeof v === 'number') ? ' class="num"' : '';
-        html += '<td' + cls + '>' + esc(v) + '</td>';
+      for (const c of sh.columns) {
+        const v = r[c];
+        html += '<td' + (typeof v === 'number' ? ' class="num"' : '') + '>' + esc(v) + '</td>';
       }
       html += '</tr>';
     }
+    const tbody = dms('dms-tbody');
     tbody.innerHTML = html;
-    if (dmsRows.length > PREVIEW_LIMIT) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = dmsColumns.length;
-      td.style.textAlign = 'center';
-      td.style.color = 'var(--muted)';
-      td.style.padding = '14px';
-      td.textContent = 'Hiển thị ' + PREVIEW_LIMIT + '/' + dmsRows.length + ' dòng — bấm Export Excel để xuất toàn bộ.';
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+    if (sh.rows.length > limit) {
+      const tr = document.createElement('tr'), td = document.createElement('td');
+      td.colSpan = sh.columns.length;
+      td.style.cssText = 'text-align:center;color:var(--muted);padding:14px';
+      td.textContent = 'Hiển thị ' + limit + '/' + sh.rows.length.toLocaleString('en-US') + ' dòng — bấm Export Excel để xuất toàn bộ.';
+      tr.appendChild(td); tbody.appendChild(tr);
     }
     dms('dms-card2').style.display = 'block';
   }
 
   dms('dms-clear').addEventListener('click', () => {
-    dmsRows = []; dmsColumns = [];
+    dmsSheets = []; dmsActive = 0;
+    dms('dms-stabs').innerHTML = '';
     dms('dms-thead').innerHTML = ''; dms('dms-tbody').innerHTML = '';
     dms('dms-card2').style.display = 'none';
     dms('dms-stats').style.display = 'none';
@@ -850,34 +886,39 @@ $('btnExport').addEventListener('click', () => {
     return { blob: new Blob(parts, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), compressed: hasCS };
   }
 
-  /* columns: mảng tên cột hiển thị; rows: mảng object; trả về { blob, sheets, truncated, compressed } */
-  async function dmsBuildXlsxBlob(columns, rows, sheetBase, onProgress){
-    const nc = columns.length;
-    if (nc === 0) throw new Error('Không có cột dữ liệu');
-    if (nc > XLSX_MAX_COLS) throw new Error('Số cột (' + nc + ') vượt giới hạn ' + XLSX_MAX_COLS + ' của Excel');
-    const colKeys = columns.map(c => c === 'SourceFile' ? '__SourceFile' : c);
-    const cl = columns.map((_, i) => _colLetter(i));
-
-    // độ rộng cột: chỉ duyệt các ô có dữ liệu của từng dòng (không quét toàn bộ lưới)
-    const keyIndex = new Map();
-    colKeys.forEach((k, i) => { if (!keyIndex.has(k)) keyIndex.set(k, i); });
-    const wmax = columns.map(c => String(c).length);
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      for (const k in r) {
-        const ci = keyIndex.get(k);
-        if (ci === undefined) continue;
-        const v = r[k];
-        if (v === undefined || v === null || v === '') continue;
-        const l = typeof v === 'string' ? v.length : String(v).length;
-        if (l > wmax[ci]) wmax[ci] = l;
+  /* sheets: [{name, columns, rows}] -> { blob, sheets, truncated, compressed }. Sheet >1.048.575 dòng tự chia phần. */
+  async function dmsBuildXlsxBlob(sheets, onProgress){
+    const phys = [];
+    let total = 0;
+    for (const sh of sheets) {
+      const nc = sh.columns.length;
+      if (nc === 0) continue;
+      if (nc > XLSX_MAX_COLS) throw new Error('Sheet ' + sh.name + ': số cột (' + nc + ') vượt giới hạn ' + XLSX_MAX_COLS + ' của Excel');
+      const cl = sh.columns.map((_, p) => _colLetter(p));
+      const keyIndex = new Map();
+      sh.columns.forEach((k, p) => { if (!keyIndex.has(k)) keyIndex.set(k, p); });
+      const wmax = sh.columns.map(c => String(c).length);
+      for (let r = 0; r < sh.rows.length; r++) {
+        const row = sh.rows[r];
+        for (const k in row) {
+          const ci = keyIndex.get(k); if (ci === undefined) continue;
+          const v = row[k]; if (v === undefined || v === null || v === '') continue;
+          const l = typeof v === 'string' ? v.length : String(v).length;
+          if (l > wmax[ci]) wmax[ci] = l;
+        }
       }
+      const widths = wmax.map(m => Math.min(Math.max(m + 2, 10), 55));
+      const nParts = Math.max(1, Math.ceil(sh.rows.length / XLSX_MAX_ROWS));
+      for (let p = 0; p < nParts; p++) {
+        const from = p * XLSX_MAX_ROWS, to = Math.min(sh.rows.length, from + XLSX_MAX_ROWS);
+        const nm = p === 0 ? sh.name : sh.name.slice(0, 28) + '_' + (p + 1);
+        phys.push({ name: nm, columns: sh.columns, cl: cl, widths: widths, rows: sh.rows, from: from, to: to });
+      }
+      total += sh.rows.length;
     }
-    const widths = wmax.map(m => Math.min(Math.max(m + 2, 10), 55));
-
-    const nSheets = Math.max(1, Math.ceil(rows.length / XLSX_MAX_ROWS));
-    const names = [];
-    for (let s = 0; s < nSheets; s++) names.push(s === 0 ? sheetBase : sheetBase + '_' + (s + 1));
+    if (!phys.length) throw new Error('Không có dữ liệu');
+    const nSheets = phys.length;
+    const names = phys.map(x => x.name);
 
     const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
     const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -922,14 +963,13 @@ $('btnExport').addEventListener('click', () => {
       { name: 'xl/styles.xml', gen: _oneChunk(styles) }
     ];
     for (let s = 0; s < nSheets; s++) {
-      const from = s * XLSX_MAX_ROWS, to = Math.min(rows.length, from + XLSX_MAX_ROWS);
-      const sst = { row: 0, truncated: 0, base: from };
+      const P = phys[s];
+      const sst = { row: 0, truncated: 0, base: P.from };
       entries.push({ name: 'xl/worksheets/sheet' + (s + 1) + '.xml', gen: (function*(){
-        yield* _sheetChunks(columns, colKeys, cl, widths, rows, from, to, sst);
+        yield* _sheetChunks(P.columns, P.columns, P.cl, P.widths, P.rows, P.from, P.to, sst);
         st.truncated += sst.truncated; sst.truncated = 0;
       })(), sst });
     }
-    const total = rows.length;
     let lastTick = 0;
     const res = await _zipBuild(entries, async () => {
       const now = performance.now();
@@ -937,22 +977,24 @@ $('btnExport').addEventListener('click', () => {
       lastTick = now;
       let done = 0;
       for (const e of entries) if (e.sst) done += Math.max(0, e.sst.row - e.sst.base);
-      if (onProgress) onProgress(Math.min(done / total, 1));
+      if (onProgress) onProgress(Math.min(done / Math.max(total, 1), 1));
       await new Promise(r => setTimeout(r, 0));
     });
     return { blob: res.blob, sheets: nSheets, truncated: st.truncated, compressed: res.compressed };
   }
 
+
   dms('dms-export').addEventListener('click', async () => {
-    if (!dmsRows.length) return;
+    if (!dmsSheets.length) return;
+    const totalRows = dmsSheets.reduce((s, x) => s + x.rows.length, 0);
     const btn = dms('dms-export');
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span> Đang tạo Excel…';
     dmsSetProgress(3, 'Đang tính độ rộng cột…');
     await new Promise(r => setTimeout(r, 30));
     try {
-      const res = await dmsBuildXlsxBlob(dmsColumns, dmsRows, 'DMSPayload', frac => {
-        dmsSetProgress(5 + Math.round(frac * 90), 'Đang ghi Excel… ' + Math.round(frac * 100) + '% (' + Math.round(frac * dmsRows.length).toLocaleString('en-US') + '/' + dmsRows.length.toLocaleString('en-US') + ' dòng)');
+      const res = await dmsBuildXlsxBlob(dmsSheets, frac => {
+        dmsSetProgress(5 + Math.round(frac * 90), 'Đang ghi Excel… ' + Math.round(frac * 100) + '% (' + Math.round(frac * totalRows).toLocaleString('en-US') + '/' + totalRows.toLocaleString('en-US') + ' dòng)');
       });
       const outName = 'DMSPayload_' + dmsSourceName + '_' + new Date().toISOString().slice(0,10) + '.xlsx';
       const url = URL.createObjectURL(res.blob);
@@ -962,7 +1004,7 @@ $('btnExport').addEventListener('click', () => {
       setTimeout(() => URL.revokeObjectURL(url), 120000);
       dmsSetProgress(100, 'Hoàn tất');
       setTimeout(dmsHideProgress, 400);
-      let msg = '✅ Đã export file <b>' + outName + '</b> (' + dmsRows.length.toLocaleString('en-US') + ' dòng, ' + dmsColumns.length + ' cột, ' + (res.blob.size/1048576).toFixed(1) + ' MB' + (res.sheets > 1 ? ', ' + res.sheets + ' sheet' : '') + ').';
+      let msg = '✅ Đã export file <b>' + outName + '</b> (' + totalRows.toLocaleString('en-US') + ' dòng, ' + res.sheets + ' sheet, ' + (res.blob.size/1048576).toFixed(1) + ' MB).';
       if (res.truncated) msg += '<br>⚠️ ' + res.truncated + ' ô dài hơn ' + XLSX_MAX_CHARS.toLocaleString('en-US') + ' ký tự (giới hạn của Excel) đã bị cắt bớt phần đuôi.';
       if (!res.compressed) msg += '<br>ℹ️ Trình duyệt không hỗ trợ nén nên file lớn hơn bình thường — nên dùng Chrome/Edge bản mới.';
       dmsShowMsg('ok', msg);
