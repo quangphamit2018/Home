@@ -3419,7 +3419,13 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
     // Ngày lễ KHÔNG nghỉ: hiển thị trong "Ngày lễ" nhưng vẫn tính là ngày bán hàng (không trừ vào KPI)
     const COKE_NOOFF_HOLIDAYS = [[11, 24, "Ngày Văn hóa Việt Nam"]];
     const COKE_HOLIDAYS_BY_YEAR = {
-      2026: [[2, 16, "Nghỉ Tết Nguyên đán"], [2, 17, "Nghỉ Tết Nguyên đán"], [2, 18, "Nghỉ Tết Nguyên đán"], [2, 19, "Nghỉ Tết Nguyên đán"], [2, 20, "Nghỉ Tết Nguyên đán"], [4, 26, "Giỗ Tổ Hùng Vương"], [4, 27, "Nghỉ bù Giỗ Tổ"]]
+      2026: [[2, 16, "Nghỉ Tết Nguyên đán"], [2, 17, "Nghỉ Tết Nguyên đán"], [2, 18, "Nghỉ Tết Nguyên đán"], [2, 19, "Nghỉ Tết Nguyên đán"], [2, 20, "Nghỉ Tết Nguyên đán"], [4, 26, "Giỗ Tổ Hùng Vương"], [4, 27, "Nghỉ bù Giỗ Tổ"]],
+      // 2027 (theo lịch nghỉ lễ Tết 2027). Ngày bán hàng chỉ trừ Chủ nhật nên chỉ khai báo nghỉ bù cho người nghỉ Chủ nhật:
+      //  · Tết Âm lịch 05–09/02 (T6 → T3), mùng 1 & mùng 2 rơi vào T7/CN → nghỉ bù 10/02 (T4)
+      //  · Giỗ Tổ 16/04 (T6) · Quốc khánh 02/09 (cố định) + 03/09 (T6)
+      //  · 30/04, 01/05, 02/09, 24/11 đã có ở nhóm lễ cố định / không nghỉ phía trên
+      //  · Nghỉ bù thêm 11/02 và 03/05 chỉ dành cho người nghỉ T7 + CN → không ảnh hưởng ngày bán hàng nên không khai báo
+      2027: [[2, 5, "Nghỉ Tết Nguyên đán"], [2, 6, "Nghỉ Tết Nguyên đán"], [2, 7, "Nghỉ Tết Nguyên đán"], [2, 8, "Nghỉ Tết Nguyên đán"], [2, 9, "Nghỉ Tết Nguyên đán"], [2, 10, "Nghỉ bù Tết Nguyên đán"], [4, 16, "Giỗ Tổ Hùng Vương"], [9, 3, "Quốc khánh"]]
     };
     // Sự kiện lặp mỗi kỳ: Thứ Hai của Tuần 2 → Close GRN Module (khóa chức năng GRN để kiểm kê kho hàng tháng)
     const COKE_GRN_LABEL = "Close GRN Module";
