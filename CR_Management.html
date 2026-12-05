@@ -4819,6 +4819,21 @@ tbody tr.detail-selected:hover{ background:
   .notice-meta-grid, .notice-bi-cols{ grid-template-columns:1fr; }
   .notice-inc-grid{ grid-template-columns:1fr 1fr; }
 }
+.notice-ref-box{ border:1px solid #cfe3e1; border-radius:10px; background:rgba(255,255,255,.7); padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+.notice-ref-head{ font-size:11.5px; color:#4f7a79; line-height:1.45; } .notice-ref-head b{ color:#0f4e50; font-size:12px; }
+.notice-ref-saved{ display:flex; flex-direction:column; gap:4px; max-height:150px; overflow:auto; }
+.notice-ref-saved-title{ font-size:11px; font-weight:800; color:#37566a; }
+.notice-ref-item{ display:grid; grid-template-columns:18px 1fr auto; align-items:center; gap:6px; font-size:12px; color:#20465a; cursor:pointer; padding:3px 4px; border-radius:6px; }
+.notice-ref-item:hover{ background:#eef8f7; } .notice-ref-item small{ color:#7c92a1; font-size:10.5px; white-space:nowrap; }
+.notice-ref-empty{ font-size:11.5px; color:#7c92a1; }
+.notice-ref-actions{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.notice-ref-chips{ display:flex; gap:6px; flex-wrap:wrap; }
+.notice-ref-chip{ display:inline-flex; align-items:center; gap:4px; font-size:11.5px; padding:3px 8px; border-radius:999px; background:#e8f4fb; color:#1d4f91; }
+.notice-ref-chip button{ border:none; background:none; cursor:pointer; color:#b43d32; font-weight:900; }
+.notice-ref-box textarea{ min-height:44px; font-size:12px; background:#fff; border-color:#c7e6e3; }
+.notice-check-carried{ margin-top:8px; padding:8px 10px; border-radius:8px; background:#fffbe6; border:1px solid #f1df8f; color:#6b5409; font-size:11.5px; line-height:1.5; }
+.notice-check-carried ul{ margin:4px 0 0 18px; padding:0; } .notice-check-carried mark{ background:#fff176; padding:0 3px; border-radius:3px; }
+.notice-check-carried span{ color:#8a7120; }
 
 /* ---- Form BRD trong modal -------------------------------------------------- */
 .weekly-mom-workspace{
@@ -19301,8 +19316,19 @@ function noticeParseItems(text){
 function noticeStripListMark(line){ return String(line||"").replace(/^(?:[-•*·–]\s+)/, "").trim(); }
 
 /* ---------- Kiểm tra chống "bịa" & khớp VIE/ENG (chạy hoàn toàn phía trình duyệt) ---------- */
+const NOTICE_MONTHS = { jan:1, january:1, feb:2, february:2, mar:3, march:3, apr:4, april:4, may:5, jun:6, june:6, jul:7, july:7, aug:8, august:8, sep:9, sept:9, september:9, oct:10, october:10, nov:11, november:11, dec:12, december:12 };
+/* Chuẩn hoá ngày tiếng Anh ("7th December 2026", "Dec 7, 2026") về dạng số để đối chiếu với "07/12/2026". */
+function noticeNormDates(text){
+  const M = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+  const mm = m=> String(NOTICE_MONTHS[String(m).toLowerCase().replace(/\.$/,"")] || m);
+  return String(text==null?"":text)
+    .replace(/\b(\d{1,2})(?:st|nd|rd|th)\b/gi, "$1")
+    .replace(new RegExp("\\b(\\d{1,2})\\s+(?:of\\s+)?" + M + "\\.?,?\\s+(\\d{4})\\b", "gi"), (_, d, m, y)=> `${d}/${mm(m)}/${y}`)
+    .replace(new RegExp("\\b" + M + "\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})\\b", "gi"), (_, m, d, y)=> `${d}/${mm(m)}/${y}`)
+    .replace(new RegExp("\\b(\\d{1,2})\\s+" + M + "\\b", "gi"), (_, d, m)=> `${d}/${mm(m)}`);
+}
 function noticeTokenize(text){
-  let s = String(text==null?"":text);
+  let s = noticeNormDates(text);
   const emails = new Set();
   s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, m=>{ emails.add(m.toLowerCase()); return " "; });
   s = s.replace(/GMT\s*\+\s*7/gi, " ").replace(/UTC\s*\+\s*7/gi, " ");
@@ -19379,19 +19405,23 @@ function noticeVerify(c){
   if(cOnlyVi.length || cOnlyEn.length) warnings.push(`Mã/phiên bản không khớp giữa 2 slide — chỉ có ở VIE: ${cOnlyVi.join(", ")||"—"}; chỉ có ở ENG: ${cOnlyEn.join(", ")||"—"}.`);
 
   const ai = c.ai;
-  if(ai && String(ai.source||"").trim()){
-    const allowedText = [ai.source, ai.extra, c.system, c.support.hotline, c.support.email,
+  if(ai && (String(ai.source||"").trim() || String(ai.reference||"").trim())){
+    const base = [ai.source, ai.extra, c.system, c.support.hotline, c.support.email,
       c.support.text.vi, c.support.text.en, ai.cr_id || "", ai.cr_title || ""].join("\n");
-    const al = noticeTokenize(allowedText);
+    const al = noticeTokenize(base);
+    const rf = noticeTokenize(String(ai.reference || ""));
     const all = noticeTokenize(viText + "\n" + enText);
-    const strayNums = noticeSetDiff(all.nums, al.nums);
-    const strayCodes = noticeSetDiff(all.codes, al.codes);
-    const strayMails = noticeSetDiff(all.emails, al.emails);
-    const stray = [...strayNums, ...strayCodes, ...strayMails];
+    const inherited = [], stray = [];
+    const sort = (arr, kind)=> arr.forEach(x=>{ if(rf[kind].has(x)) inherited.push(x); else stray.push(x); });
+    sort(noticeSetDiff(all.nums, al.nums), "nums");
+    sort(noticeSetDiff(all.codes, al.codes), "codes");
+    sort(noticeSetDiff(all.emails, al.emails), "emails");
+    if(inherited.length) warnings.push(`Số/mã lấy từ TÀI LIỆU THAM CHIẾU (không có trong mô tả/ảnh mới): ${inherited.slice(0,20).join(", ")} — xác nhận còn áp dụng cho lần này.`);
     if(stray.length){
       const imgNote = ai.image_count ? " (có thể lấy từ ảnh đính kèm — hãy đối chiếu ảnh)" : "";
-      warnings.push(`Các số/mã sau KHÔNG có trong mô tả gốc${imgNote}: ${stray.slice(0,20).join(", ")}. Hãy xác nhận đây không phải thông tin AI tự thêm.`);
-    } else ok.push("Mọi số liệu, mã, email trên slide đều có trong mô tả gốc.");
+      warnings.push(`Các số/mã sau KHÔNG có trong mô tả gốc lẫn tài liệu tham chiếu${imgNote}: ${stray.slice(0,20).join(", ")}. Hãy xác nhận đây không phải thông tin AI tự thêm.`);
+    }
+    if(!inherited.length && !stray.length) ok.push("Mọi số liệu, mã, email trên slide đều có trong mô tả gốc.");
   } else if(ai === null){
     ok.push("Nội dung nhập tay (không có mô tả gốc để đối chiếu nguồn).");
   }
@@ -19676,6 +19706,7 @@ function noticeSafeName(s){
 STATE.noticeList = [];
 STATE.noticeDraft = null;
 STATE.noticeAiImages = [];
+STATE.noticeRefs = []; // [{ id, name, kind:"file"|"notice", text }]
 STATE.editingNoticeId = null;
 STATE.noticeDirty = false;
 const NOTICE_BACKUP_KEY = "crControlNoticeDraftBackup";
@@ -19785,6 +19816,16 @@ function noticeModalTemplate(rec){
             <div class="brd-ai-thumbs" id="noticeAiThumbs"></div>
             <div class="brd-ai-drop-hint"><mi-icon name="image" size="15" stroke-width="2"></mi-icon><span>Bấm để chọn ảnh, kéo-thả, hoặc <b>Ctrl+V</b> để dán ảnh (tối đa 6)</span></div>
             <input type="file" id="noticeAiFileInput" accept="image/*" multiple hidden>
+          </div>
+          <div class="notice-ref-box">
+            <div class="notice-ref-head"><b>Tài liệu tham chiếu</b> <span>— thông báo đã phát hành trước đó, release notes… Giúp AI hiểu đây là thông báo tiếp nối và dùng lại đúng chi tiết cũ (mọi chi tiết dùng lại sẽ được đánh dấu để bạn xác nhận).</span></div>
+            <div class="notice-ref-saved" id="noticeRefSaved"></div>
+            <div class="notice-ref-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="noticeRefFileBtn"><mi-icon name="upload" size="14" stroke-width="2"></mi-icon> Thêm file (.pptx, .docx, .txt)</button>
+              <input type="file" id="noticeRefFileInput" accept=".pptx,.docx,.txt,.md,.eml" multiple hidden>
+              <span class="notice-ref-chips" id="noticeRefChips"></span>
+            </div>
+            <textarea id="noticeRefText" rows="2" placeholder="Hoặc dán nội dung tham chiếu (VD nội dung release notes, thông báo cũ)..."></textarea>
           </div>
           <div class="brd-ai-actions">
             <span class="brd-ai-status" id="noticeAiStatus"></span>
@@ -19913,6 +19954,7 @@ function renderNoticeCheck(){
   const ai = d.ai || {};
   const li = (cls, t)=> `<li class="${cls}">${esc(t)}</li>`;
   const missing = Array.isArray(ai.missing_info) ? ai.missing_info.filter(Boolean) : [];
+  const carried = Array.isArray(ai.carried_over) ? ai.carried_over.filter(Boolean) : [];
   box.innerHTML = `
     <div class="notice-check-head">
       <div><b>Kiểm tra trước khi phát hành</b><span class="notice-check-sub">Chạy tự động mỗi khi nội dung thay đổi — đối chiếu VIE ↔ ENG và đối chiếu với mô tả gốc.</span></div>
@@ -19926,6 +19968,7 @@ function renderNoticeCheck(){
       ${r.warnings.map(t=> li("warn", t)).join("")}
       ${r.ok.map(t=> li("ok", t)).join("")}
     </ul>
+    ${carried.length ? `<div class="notice-check-carried"><b>AI dùng lại ${carried.length} thông tin từ tài liệu tham chiếu — hãy xác nhận còn đúng trước khi gửi:</b><ul>${carried.map(c=> `<li><mark>${esc(c.item || c)}</mark>${c.from ? ` <i>— nguồn: ${esc(c.from)}</i>` : ""}${c.reason ? `<br><span>${esc(c.reason)}</span>` : ""}</li>`).join("")}</ul></div>` : ""}
     ${missing.length ? `<div class="notice-check-missing"><b>AI ghi nhận thông tin còn thiếu trong mô tả:</b><ul>${missing.map(m=> `<li>${esc(typeof m === "string" ? m : (m.vi || m.en || JSON.stringify(m)))}</li>`).join("")}</ul></div>` : ""}
     ${ai.audit_note ? `<div class="notice-check-audit"><b>Ghi chú của AI trọng tài:</b> ${esc(ai.audit_note)}</div>` : ""}`;
   return r;
@@ -20023,6 +20066,7 @@ function openNoticeModal(rec){
   STATE.editingNoticeId = rec ? rec.id : null;
   STATE.noticeDraft = rec ? noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name) : noticeEmptyContent("maintenance", "DMS");
   STATE.noticeAiImages = [];
+  STATE.noticeRefs = [];
   STATE.noticeDirty = false;
   const overlay = $("#noticeModalOverlay");
   overlay.innerHTML = noticeModalTemplate(rec);
@@ -20203,6 +20247,8 @@ function noticeAiApplyResult(data, source){
     source: source.desc, extra: source.extra, image_count: source.imageCount,
     cr_id: source.crId || "", cr_title: source.crTitle || "",
     missing_info: Array.isArray(r.missing_info) ? r.missing_info : (Array.isArray(meta.missingInfo) ? meta.missingInfo : []),
+    carried_over: Array.isArray(r.carried_over) ? r.carried_over : (Array.isArray(meta.carriedOver) ? meta.carriedOver : []),
+    reference: String(source.reference || "").slice(0, 30000), reference_names: source.referenceNames || [],
     audit_note: r.audit_note || meta.auditNote || "",
     providers: meta.providers || [], reviewer: meta.reviewer || "", arbitrated: !!meta.arbitrated,
     generated_at: new Date().toISOString(),
@@ -20247,9 +20293,12 @@ async function runNoticeAiAssist(){
         incident_rows: NOTICE_INC_ROWS,
       },
       support: { hotline: d.support.hotline, email: d.support.email, scope: NOTICE_DEFAULT_SUPPORT.scope },
+      references: noticeCollectRefs(),
     };
+    if(payload.references.length) noticeAiAppend({ speaker:"Điều phối", message:`Kèm ${payload.references.length} tài liệu tham chiếu: ${payload.references.map(r=> r.name).join("; ")}` });
     const data = await noticeAiRequest(payload, noticeAiHandleProgress);
-    const meta = noticeAiApplyResult(data, { desc, extra, imageCount: STATE.noticeAiImages.length, crId, crTitle: cr ? (cr.title||"") : "" });
+    const meta = noticeAiApplyResult(data, { desc, extra, imageCount: STATE.noticeAiImages.length, crId, crTitle: cr ? (cr.title||"") : "",
+      reference: payload.references.map(r=> r.text).join("\n\n"), referenceNames: payload.references.map(r=> r.name) });
     const check = noticeVerify(STATE.noticeDraft);
     const providersTxt = (meta.providers||[]).join(", ") || "AI";
     noticeAiSetStatus(meta.arbitrated
@@ -20359,8 +20408,87 @@ function bindNoticeAiPanel(overlay){
     STATE.noticeAiImages = STATE.noticeAiImages.filter(i=> i.id !== b.dataset.rmImg);
     renderNoticeAiThumbs();
   });
+  bindNoticeRefs(overlay);
   $("#noticeAiRunBtn", overlay).addEventListener("click", runNoticeAiAssist);
   $("#noticeAiHealthBtn", overlay).addEventListener("click", runNoticeAiHealthCheck);
+}
+
+/* ---------- Tài liệu tham chiếu ---------- */
+async function noticeExtractFileText(file){
+  const name = file.name || "file";
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if(["txt","md","eml"].includes(ext)) return (await file.text()).slice(0, 12000);
+  if(typeof JSZip === "undefined") throw new Error("Thư viện JSZip chưa tải xong.");
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const paraText = (xml, pTag, tTag)=>{
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    return Array.from(doc.getElementsByTagName(pTag)).map(p=> Array.from(p.getElementsByTagName(tTag)).map(t=> t.textContent).join("")).filter(x=> x.trim()).join("\n");
+  };
+  if(ext === "pptx"){
+    const slides = Object.keys(zip.files).filter(k=> /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort((a,b)=> parseInt(a.match(/\d+/)[0]) - parseInt(b.match(/\d+/)[0]));
+    if(!slides.length) throw new Error("Không đọc được slide trong file.");
+    // Thông báo song ngữ: slide 1 là bản tiếng Việt — đủ làm tham chiếu, tránh trùng lặp.
+    const texts = [];
+    for(const k of slides.slice(0, 2)) texts.push(paraText(await zip.file(k).async("string"), "a:p", "a:t"));
+    const vi = texts.find(t=> /[ăâđêôơưàáạảãèéẹẻẽ]/i.test(t)) || texts[0];
+    return vi.slice(0, 12000);
+  }
+  if(ext === "docx"){
+    const f = zip.file("word/document.xml"); if(!f) throw new Error("File Word không hợp lệ.");
+    return paraText(await f.async("string"), "w:p", "w:t").slice(0, 12000);
+  }
+  throw new Error("Chỉ hỗ trợ .pptx, .docx, .txt");
+}
+function renderNoticeRefs(){
+  const chips = $("#noticeRefChips"); if(!chips) return;
+  chips.innerHTML = STATE.noticeRefs.filter(r=> r.kind === "file").map(r=> `<span class="notice-ref-chip" title="${esc(r.text.slice(0,300))}">📄 ${esc(r.name)} <button type="button" data-rm-ref="${r.id}" title="Bỏ">×</button></span>`).join("");
+  const box = $("#noticeRefSaved"); if(!box) return;
+  const d = STATE.noticeDraft;
+  const list = (STATE.noticeList || []).filter(n=> String(n.id) !== String(STATE.editingNoticeId)).slice(0, 12);
+  if(!list.length){ box.innerHTML = `<div class="notice-ref-empty">Chưa có thông báo nào đã lưu để chọn làm tham chiếu — có thể thêm file .pptx thông báo cũ ở nút bên dưới.</div>`; return; }
+  const ticked = new Set(STATE.noticeRefs.filter(r=> r.kind === "notice").map(r=> r.id));
+  box.innerHTML = `<div class="notice-ref-saved-title">Chọn thông báo đã lưu liên quan:</div>` + list.map(n=>{
+    const same = (n.system_name||"") === d.system;
+    return `<label class="notice-ref-item"><input type="checkbox" data-ref-notice="${esc(String(n.id))}" ${ticked.has("n:"+n.id) ? "checked" : ""}>
+      <span>${esc(n.title || "(không tên)")}</span><small>${esc(noticeTypeDef(n.notice_type).short)} · ${esc(fmtBrdDateTime(n.updated_at))}${same ? " · cùng hệ thống" : ""}</small></label>`;
+  }).join("");
+}
+function bindNoticeRefs(overlay){
+  const input = $("#noticeRefFileInput", overlay);
+  $("#noticeRefFileBtn", overlay).addEventListener("click", ()=> input.click());
+  input.addEventListener("change", async ()=>{
+    for(const f of Array.from(input.files || [])){
+      try{
+        const text = await noticeExtractFileText(f);
+        if(!text.trim()) throw new Error("file không có chữ");
+        STATE.noticeRefs.push({ id: "f:" + Math.random().toString(36).slice(2), name: f.name, kind:"file", text });
+      }catch(e){ toast(`Không đọc được ${f.name}: ${e.message}`, "err"); }
+    }
+    input.value = ""; renderNoticeRefs();
+  });
+  overlay.addEventListener("click", e=>{
+    const b = e.target.closest("[data-rm-ref]"); if(!b) return;
+    STATE.noticeRefs = STATE.noticeRefs.filter(r=> r.id !== b.dataset.rmRef); renderNoticeRefs();
+  });
+  $("#noticeRefSaved", overlay).addEventListener("change", e=>{
+    const cb = e.target.closest("[data-ref-notice]"); if(!cb) return;
+    const id = "n:" + cb.dataset.refNotice;
+    STATE.noticeRefs = STATE.noticeRefs.filter(r=> r.id !== id);
+    if(cb.checked){
+      const rec = STATE.noticeList.find(n=> String(n.id) === cb.dataset.refNotice);
+      if(rec){
+        const c = noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name);
+        STATE.noticeRefs.push({ id, name: `${rec.title} (${fmtBrdDateTime(rec.updated_at)})`, kind:"notice", text: noticeLangText(c, "vi") });
+      }
+    }
+  });
+  renderNoticeRefs();
+}
+function noticeCollectRefs(){
+  const refs = STATE.noticeRefs.map(r=> ({ name: r.name, text: String(r.text||"").slice(0, 8000) }));
+  const pasted = ($("#noticeRefText")?.value || "").trim();
+  if(pasted) refs.push({ name: "Nội dung tham chiếu dán tay", text: pasted.slice(0, 8000) });
+  return refs.slice(0, 6);
 }
 
 /* ---------- Xuất / Lưu / Xóa ---------- */
