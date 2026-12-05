@@ -20304,6 +20304,11 @@ async function runNoticeAiHealthCheck(){
       const msg = document.createElement("div"); msg.className = "brd-ai-health-msg";
       msg.textContent = !p.configured ? `Chưa cấu hình API key (${(p.envNames||[]).join(" / ")}).` : p.ok ? `Dùng được — model: ${p.model} (${p.latencyMs} ms)` : (p.message || "Không dùng được.");
       info.append(msg);
+      if(p.configured && Array.isArray(p.availableModels) && p.availableModels.length){
+        const s0 = document.createElement("div"); s0.className = "brd-ai-health-sub";
+        s0.textContent = "Model khả dụng (tự dò): " + p.availableModels.join(", ");
+        info.append(s0);
+      }
       if(p.configured && Array.isArray(p.attempts) && p.attempts.some(x=> !x.ok)){
         const s = document.createElement("div"); s.className = "brd-ai-health-sub";
         s.textContent = "Model lỗi: " + p.attempts.filter(x=>!x.ok).map(x=> `${x.model} (${x.error||"lỗi"})`).join("; ");
