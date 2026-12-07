@@ -2085,6 +2085,7 @@
     .pd-card { border: 1px solid var(--line); background: var(--surface-soft); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; } .pd-card .btn { margin-top: 8px; }
     .pd-notes { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
     .pd-tools { position: sticky; top: -16px; background: #fff; padding: 0 0 10px; display: grid; gap: 8px; z-index: 1; }
+    .pd-tools-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; } .pd-dl { border: 1.5px solid var(--brand); background: #fff; color: var(--brand); border-radius: 99px; padding: 6px 13px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; } .pd-dl:hover { background: var(--brand); color: #fff; } .pd-dl[disabled] { opacity: .6; cursor: wait; }
     .pd-tools input { width: 100%; border: 1.5px solid var(--line-strong); border-radius: 10px; padding: 9px 12px; font-size: 12.5px; outline: none; } .pd-chips { display: flex; gap: 6px; flex-wrap: wrap; }
     .pd-item { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; background: #fff; } .pd-item[hidden] { display: none; }
     .pd-item summary { display: flex; gap: 8px; align-items: center; padding: 9px 12px; cursor: pointer; list-style: none; flex-wrap: wrap; } .pd-item summary::-webkit-details-marker { display: none; }
@@ -7098,7 +7099,29 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
           <div class="pd-card"><b>Nhóm Q / A</b> — mua SP A tặng SP B: dòng SP A là Q, dòng SP B là A. Nhiều SKU điều kiện = nhiều dòng Q; nhiều SKU tặng = nhiều dòng A.</div>
           <h4>Lưu ý</h4><ul class="pd-notes"><li>Tool hỗ trợ nhiều loại CTKM qua dropdown <b>PromotionTypeCode</b> (mặc định 4 – Tặng hàng FOC). Các hình thức khác có giải thích trong tab Từ điển.</li><li>Các tùy chọn khác (SequenceNumber, Repeating_Range, ExclusionOption…) nằm ở mục <b>③ Tùy chọn nâng cao</b>, mặc định giữ như mẫu hiện tại.</li></ul></div>
         </div>
-        <div class="pd-body pd-dict"><div class="pd-tools"><input id="pd-q" placeholder="Tìm cột hoặc từ khóa… (vd: lặp, ưu tiên, NPP)" autocomplete="off"><div class="pd-chips"><button type="button" class="on" data-pd-grp="all">Tất cả</button><button type="button" data-pd-grp="in">Bạn nhập</button><button type="button" data-pd-grp="auto">Tool tự điền</button><button type="button" data-pd-grp="blank">Để trống</button></div></div><details class="pd-item" data-k="Số cột file xuất" data-g="all"><summary><code>Số cột</code><span>Số cột file Excel xuất ra ở từng tab</span></summary><div class="pd-b">Mỗi tab xuất đúng mẫu upload của tab đó. Mọi dropdown dùng chung một danh sách cho cả 4 tab.${pdModesHtml("Số cột file xuất")}</div></details>${items}</div></div>`;
+        <div class="pd-body pd-dict"><div class="pd-tools"><input id="pd-q" placeholder="Tìm cột hoặc từ khóa… (vd: lặp, ưu tiên, NPP)" autocomplete="off"><div class="pd-tools-row"><div class="pd-chips"><button type="button" class="on" data-pd-grp="all">Tất cả</button><button type="button" data-pd-grp="in">Bạn nhập</button><button type="button" data-pd-grp="auto">Tool tự điền</button><button type="button" data-pd-grp="blank">Để trống</button></div><button type="button" class="pd-dl" data-pd-dl title="Tải toàn bộ ${PRO_DICT.length + 1} mục từ điển (không phụ thuộc bộ lọc đang chọn) ra file Excel">⬇ Tải toàn bộ từ điển</button></div></div><details class="pd-item" data-k="Số cột file xuất" data-g="all"><summary><code>Số cột</code><span>Số cột file Excel xuất ra ở từng tab</span></summary><div class="pd-b">Mỗi tab xuất đúng mẫu upload của tab đó. Mọi dropdown dùng chung một danh sách cho cả 4 tab.${pdModesHtml("Số cột file xuất")}</div></details>${items}</div></div>`;
+    }
+    /* Tải toàn bộ từ điển cột (PRO_DICT + PRO_DICT_MODES) ra Excel — luôn xuất đủ, không phụ thuộc ô tìm kiếm / chip lọc. */
+    async function proDictDownload(btn) {
+      const old = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = "Đang tạo file…"; }
+      try {
+        await loadLib("xlsx");
+        const G = { in: "Bạn nhập", auto: "Tool tự điền", blank: "Để trống" };
+        const modeHead = PRO_DICT_MODE_KEYS.map(([, nm]) => "Cách tool xử lý — " + nm);
+        const header = ["STT", "Tên cột", "Nhóm", "Tiêu đề", "Giải thích", "Ví dụ", ...modeHead];
+        const rows = PRO_DICT.map(([k, g, t, b, ex], i) => [i + 1, k, G[g] || g, t, b, ex || "", ...PRO_DICT_MODE_KEYS.map((_, j) => (PRO_DICT_MODES[k] || [])[j] || "")]);
+        const nk = "Số cột file xuất";
+        rows.push([rows.length + 1, nk, "Thông tin chung", "Số cột file Excel xuất ra ở từng tab", "Mỗi tab xuất đúng mẫu upload của tab đó. Mọi dropdown dùng chung một danh sách cho cả 4 tab.", "", ...PRO_DICT_MODE_KEYS.map((_, j) => (PRO_DICT_MODES[nk] || [])[j] || "")]);
+        const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+        ws["!cols"] = [{ wch: 5 }, { wch: 26 }, { wch: 14 }, { wch: 30 }, { wch: 70 }, { wch: 26 }, ...PRO_DICT_MODE_KEYS.map(() => ({ wch: 42 }))];
+        ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: header.length - 1 } }) };
+        ws["!freeze"] = { xSplit: 2, ySplit: 1 };
+        const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Từ điển cột");
+        const fn = `Promotion_TuDienCot_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        XLSX.writeFile(wb, fn);
+        toast(`Đã tải toàn bộ từ điển (${nf(rows.length)} mục) ra "${fn}".`, "success");
+      } catch (err) { toast("Không tải được từ điển: " + err.message, "error"); }
+      finally { if (btn) { btn.disabled = false; btn.textContent = old; } }
     }
     function proDictFilter() {
       const d = $("#pro-drawer"), q = $("#pd-q").value.trim().toLowerCase(), g = d.dataset.grp || "all";
@@ -7113,6 +7136,7 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
           if (e.target === d || e.target.closest("[data-pd-close]")) return d.classList.remove("on");
           const t = e.target.closest("[data-pd-tab]"); if (t) { d.dataset.pdView = t.dataset.pdTab; sync(); }
           const f = e.target.closest("[data-pd-grp]"); if (f) { d.dataset.grp = f.dataset.pdGrp; sync(); proDictFilter(); }
+          const dl = e.target.closest("[data-pd-dl]"); if (dl) proDictDownload(dl);
           if (e.target.closest("[data-pro-act=example]")) { d.classList.remove("on"); proAct("example"); }
         });
         $("#pd-q").addEventListener("input", proDictFilter);
