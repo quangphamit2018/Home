@@ -7295,7 +7295,7 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       }
       try { await loadLib("xlsx"); } catch (err) { return toast("Không tải được thư viện Excel: " + err.message, "error"); }
       const ws = XLSX.utils.aoa_to_sheet([PRO_COLS, ...v.out]);
-      v.out.forEach((_, i) => { ["Q", "R"].forEach(c => { const cell = ws[c + (i + 2)]; if (cell) cell.z = "dd/mm/yyyy"; }); });
+      ["StartDate", "EndDate"].forEach(c => { const col = XLSX.utils.encode_col(PRO_I[c]); v.out.forEach((_, i) => { const cell = ws[col + (i + 2)]; if (cell) cell.z = "dd/mm/yyyy"; }); });   // dò cột theo tên, không phụ thuộc thứ tự mẫu
       ws["!cols"] = PRO_COLS.map(h => ({ wch: Math.max(h.length + 2, 12) }));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, PROMO_TPL_SHEET);
       XLSX.writeFile(wb, fileName);
