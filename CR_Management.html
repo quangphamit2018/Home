@@ -237,6 +237,7 @@ body.role-no-edit #btnAddTc,
 body.role-no-edit #btnAddRel,
 body.role-no-edit #btnAddBrd,
 body.role-no-edit #btnAddNotice,
+body.role-no-edit #eb2bAddNoticeTop,
 body.role-no-edit #btnCrImport,
 body.role-no-edit #btnUatImport,
 body.role-no-edit #drawerAddTc,
@@ -7953,6 +7954,7 @@ body.sb-no-anim .modal-overlay.full{ transition:none !important; }
 <tr><td class="cell-id">eb2b_uat_testcase</td><td class="cell-dim">Table</td><td>UAT Test Case của e-B2B, gắn với CR e-B2B. Có soft-delete qua <code>deleted_at</code>.</td></tr>
 <tr><td class="cell-id">eb2b_release_prd</td><td class="cell-dim">Table</td><td>Release / PRD của e-B2B. Có soft-delete qua <code>deleted_at</code>.</td></tr>
 <tr><td class="cell-id">eb2b_brd_records</td><td class="cell-dim">Table</td><td>Bản ghi BRD của e-B2B. Có soft-delete qua <code>deleted_at</code>.</td></tr>
+<tr><td class="cell-id">eb2b_notice_records</td><td class="cell-dim">Table</td><td>Thông báo hệ thống song ngữ VIE/ENG của e-B2B (tab "Tạo Thông Báo"). Có soft-delete qua <code>deleted_at</code>.</td></tr>
 <tr><td class="cell-id">eb2b_weekly_mom</td><td class="cell-dim">Table</td><td>Biên bản Weekly MoM của e-B2B (mỗi bản gồm danh sách CR / action item). Có soft-delete qua <code>deleted_at</code>.</td></tr>
 <tr><td class="cell-id">eb2b_attachments</td><td class="cell-dim">Table</td><td>Metadata tệp evidence / tài liệu đính kèm của e-B2B (file thật nằm ở bucket <code>eb2b-attachments</code>).</td></tr>
 <tr><td class="cell-id">eb2b_statuses</td><td class="cell-dim">Table</td><td>Danh mục Status cho CR e-B2B (quản lý ở khối bên dưới).</td></tr>
@@ -7988,6 +7990,7 @@ body.sb-no-anim .modal-overlay.full{ transition:none !important; }
                 <option value="eb2b_uat">Test Case (e-B2B)</option>
                 <option value="eb2b_rel">Release / PRD (e-B2B)</option>
                 <option value="eb2b_brd">BRD (e-B2B)</option>
+                <option value="eb2b_notice">Thông báo (e-B2B)</option>
                 <option value="eb2b_weekly_mom">Weekly MoM (e-B2B)</option>
               </select>
             </div>
@@ -19260,7 +19263,7 @@ function noticeEmptyContent(type, system){
     intro: noticeBi(),
     sections: (def.sections||[]).map(h=>({ heading:noticeBi(h.vi, h.en), items:noticeBi() })),
     incident,
-    support: noticeDefaultSupport(),
+    support: noticeDefaultSupport(/e-?\s*b2b/i.test(sys) ? sys : undefined),
     support_intro: noticeDefaultIncidentSupport(),
     closing: noticeDefaultClosing(),
     ai: null,
@@ -19711,6 +19714,26 @@ STATE.editingNoticeId = null;
 STATE.noticeDirty = false;
 const NOTICE_BACKUP_KEY = "crControlNoticeDraftBackup";
 
+/* ---- Ngữ cảnh workspace của form thông báo (DMS hay e-B2B) -------------------
+   Form/AI/xuất PowerPoint dùng CHUNG cho cả 2 workspace; chỉ khác: bảng lưu
+   (notice_records ↔ eb2b_notice_records), danh sách CR liên kết, hệ thống mặc
+   định và khóa lưu bản nháp. Ngữ cảnh được chốt lúc mở modal (openNoticeModal). */
+const EB2B_NOTICE_TABLE = "eb2b_notice_records";
+const EB2B_NOTICE_BACKUP_KEY = "crControlEb2bNoticeDraftBackup";
+STATE.noticeCtx = "dms";
+function noticeIsEb2b(){ return STATE.noticeCtx === "eb2b"; }
+function noticeTableName(){ return noticeIsEb2b() ? EB2B_NOTICE_TABLE : NOTICE_TABLE; }
+function noticeBackupKey(){ return noticeIsEb2b() ? EB2B_NOTICE_BACKUP_KEY : NOTICE_BACKUP_KEY; }
+function noticeDefaultSystem(){ return noticeIsEb2b() ? "e-B2B" : "DMS"; }
+function noticeCurrentList(){
+  if(noticeIsEb2b()) return (typeof window.__eb2bNoticeList === "function") ? window.__eb2bNoticeList() : [];
+  return STATE.noticeList || [];
+}
+function noticeCrList(){
+  if(noticeIsEb2b()) return (typeof window.__eb2bCrList === "function") ? window.__eb2bCrList() : [];
+  return STATE.crList || [];
+}
+
 async function fetchNoticeList(){
   if(!STATE.sb) return;
   const { data, error } = await STATE.sb.from(NOTICE_TABLE).select("*").is("deleted_at", null).order("updated_at", { ascending:false });
@@ -19736,7 +19759,12 @@ function renderNoticeList(){
     grid.innerHTML = `<div class="brd-empty"><div class="brd-empty-icon"><mi-icon name="mail" stroke-width="2"></mi-icon></div><b>Chưa có thông báo nào</b>Bấm “Tạo thông báo mới” ở góc trên để AI soạn bản VIE + ENG.</div>`;
     return;
   }
-  grid.innerHTML = STATE.noticeList.map(v=>{
+  grid.innerHTML = STATE.noticeList.map(noticeCardHtml).join("");
+  bindNoticeCardActions(grid);
+}
+
+/* HTML 1 thẻ thông báo — DÙNG CHUNG cho DMS (renderNoticeList) và e-B2B (eb2bRenderNotice). */
+function noticeCardHtml(v){
     const def = noticeTypeDef(v.notice_type);
     const reviewed = v.review_status === "reviewed";
     const inc = v.content && v.content.incident;
@@ -19759,15 +19787,20 @@ function renderNoticeList(){
         <button class="btn btn-ghost btn-sm brd-delete-btn" data-act="del">Xóa</button>
       </div>
     </article>`;
-  }).join("");
+}
+
+/* Gắn nút Sửa / Xuất PowerPoint / Xóa cho lưới thẻ. opts.eb2b = true → dữ liệu + xóa của e-B2B. */
+function bindNoticeCardActions(grid, opts){
+  const eb2b = !!(opts && opts.eb2b);
   $all("[data-act]", grid).forEach(btn=>{
     btn.addEventListener("click", ()=>{
       const card = btn.closest(".notice-card");
-      const rec = STATE.noticeList.find(x=> String(x.id) === card.dataset.id);
+      const list = eb2b ? ((typeof window.__eb2bNoticeList === "function") ? window.__eb2bNoticeList() : []) : STATE.noticeList;
+      const rec = list.find(x=> String(x.id) === card.dataset.id);
       if(!rec) return;
-      if(btn.dataset.act === "edit") openNoticeModal(rec);
+      if(btn.dataset.act === "edit") openNoticeModal(rec, { eb2b });
       else if(btn.dataset.act === "pptx") exportNoticePptx(noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name)).catch(e=> toast("Xuất PowerPoint thất bại: " + e.message, "err"));
-      else if(btn.dataset.act === "del") confirmDelete("Xóa thông báo?", `Thông báo "${rec.title||''}" sẽ được chuyển vào Recycle Bin.`, ()=> deleteNotice(rec));
+      else if(btn.dataset.act === "del") confirmDelete("Xóa thông báo?", `Thông báo "${rec.title||''}" sẽ được chuyển vào Recycle Bin.`, ()=> deleteNotice(rec, { eb2b }));
     });
   });
 }
@@ -19784,7 +19817,7 @@ function noticeModalTemplate(rec){
   const isEdit = !!rec;
   const d = STATE.noticeDraft;
   const typeOpts = Object.entries(NOTICE_TYPES).map(([k, t])=> `<option value="${k}" ${k===d.type?"selected":""}>${esc(t.label)}</option>`).join("");
-  const crOptions = STATE.crList.map(c=>c.cr_id);
+  const crOptions = noticeCrList().map(c=>c.cr_id);
   return `
   <div class="modal modal-lg brd-modal notice-modal">
     <div class="modal-head">
@@ -19805,8 +19838,8 @@ function noticeModalTemplate(rec){
         <p class="brd-ai-sub">Chọn loại thông báo, mô tả sự việc bằng lời và/hoặc dán ảnh (email, ticket, chụp màn hình). Nhiều AI soạn độc lập, AI trọng tài đối chiếu với mô tả gốc và loại bỏ thông tin không có căn cứ. Thông tin còn thiếu sẽ được đánh dấu <b>[CẦN BỔ SUNG: …]</b> thay vì tự điền. Hotline/Email hỗ trợ lấy từ form, AI không được sửa.</p>
         <div class="notice-meta-grid">
           <div class="field"><label>Loại thông báo *</label><select id="n_type">${typeOpts}</select></div>
-          <div class="field"><label>Hệ thống *</label><input id="n_system" type="text" list="noticeSystemList" value="${esc(d.system)}" placeholder="VD: DMS">
-            <datalist id="noticeSystemList"><option value="DMS"><option value="DMS Central"><option value="PACE APP"><option value="DMS – PACE APP"><option value="Enterprise Report"></datalist></div>
+          <div class="field"><label>Hệ thống *</label><input id="n_system" type="text" list="noticeSystemList" value="${esc(d.system)}" placeholder="VD: ${noticeDefaultSystem()}">
+            <datalist id="noticeSystemList">${noticeIsEb2b() ? '<option value="e-B2B">' : ""}<option value="DMS"><option value="DMS Central"><option value="PACE APP"><option value="DMS – PACE APP"><option value="Enterprise Report"></datalist></div>
           <div class="field"><label>CR liên kết (tùy chọn)</label><select id="n_cr"><option value="">Không liên kết</option>${optionsHtml(crOptions, rec?.cr_id || "").replace(`<option value="">— chọn —</option>`, "")}</select></div>
         </div>
         <div class="brd-ai-body">
@@ -20056,15 +20089,16 @@ function noticeApplySystem(newSys){
 function noticeBackupDraft(){
   try{
     if(STATE.editingNoticeId) return;
-    localStorage.setItem(NOTICE_BACKUP_KEY, JSON.stringify({ at: Date.now(), draft: STATE.noticeDraft,
+    localStorage.setItem(noticeBackupKey(), JSON.stringify({ at: Date.now(), draft: STATE.noticeDraft,
       desc: $("#noticeAiDesc")?.value || "", extra: $("#noticeAiExtra")?.value || "" }));
   }catch(_){}
 }
-function noticeClearBackup(){ try{ localStorage.removeItem(NOTICE_BACKUP_KEY); }catch(_){} }
+function noticeClearBackup(){ try{ localStorage.removeItem(noticeBackupKey()); }catch(_){} }
 
-function openNoticeModal(rec){
+function openNoticeModal(rec, opts){
+  STATE.noticeCtx = (opts && opts.eb2b) ? "eb2b" : "dms";
   STATE.editingNoticeId = rec ? rec.id : null;
-  STATE.noticeDraft = rec ? noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name) : noticeEmptyContent("maintenance", "DMS");
+  STATE.noticeDraft = rec ? noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name) : noticeEmptyContent("maintenance", noticeDefaultSystem());
   STATE.noticeAiImages = [];
   STATE.noticeRefs = [];
   STATE.noticeDirty = false;
@@ -20080,7 +20114,7 @@ function openNoticeModal(rec){
   // Khôi phục bản nháp chưa lưu (chỉ khi tạo mới)
   if(!rec){
     try{
-      const bk = JSON.parse(localStorage.getItem(NOTICE_BACKUP_KEY) || "null");
+      const bk = JSON.parse(localStorage.getItem(noticeBackupKey()) || "null");
       if(bk && bk.draft && Date.now() - (bk.at||0) < 3*24*3600*1000){
         const box = $("#noticeRestore");
         box.hidden = false;
@@ -20133,7 +20167,7 @@ function openNoticeModal(rec){
     renderNoticeForm(); scheduleNoticeRefresh();
   });
   $("#n_type").addEventListener("change", e=> noticeApplyType(e.target.value));
-  $("#n_system").addEventListener("input", e=> noticeApplySystem(e.target.value.trim() || "DMS"));
+  $("#n_system").addEventListener("input", e=> noticeApplySystem(e.target.value.trim() || noticeDefaultSystem()));
   bindNoticeAiPanel(overlay);
   $("#noticeModalExport").addEventListener("click", ()=> noticeExportFromModal());
   $("#noticeModalSave").addEventListener("click", ()=> saveNotice(overlay));
@@ -20271,7 +20305,7 @@ async function runNoticeAiAssist(){
   const d = STATE.noticeDraft;
   const def = noticeTypeDef(d.type);
   const crId = $("#n_cr")?.value || "";
-  const cr = crId ? STATE.crList.find(c=> c.cr_id === crId) : null;
+  const cr = crId ? noticeCrList().find(c=> c.cr_id === crId) : null;
   const btn = $("#noticeAiRunBtn");
   btn.disabled = true; btn.classList.add("loading");
   $("#noticeAiConversation")?.classList.add("show");
@@ -20292,7 +20326,7 @@ async function runNoticeAiAssist(){
         sections: d.template === "standard" ? (def.sections||[]) : [],
         incident_rows: NOTICE_INC_ROWS,
       },
-      support: { hotline: d.support.hotline, email: d.support.email, scope: NOTICE_DEFAULT_SUPPORT.scope },
+      support: { hotline: d.support.hotline, email: d.support.email, scope: /e-?\s*b2b/i.test(d.system || "") ? d.system : NOTICE_DEFAULT_SUPPORT.scope },
       references: noticeCollectRefs(),
     };
     if(payload.references.length) noticeAiAppend({ speaker:"Điều phối", message:`Kèm ${payload.references.length} tài liệu tham chiếu: ${payload.references.map(r=> r.name).join("; ")}` });
@@ -20444,7 +20478,7 @@ function renderNoticeRefs(){
   chips.innerHTML = STATE.noticeRefs.filter(r=> r.kind === "file").map(r=> `<span class="notice-ref-chip" title="${esc(r.text.slice(0,300))}">📄 ${esc(r.name)} <button type="button" data-rm-ref="${r.id}" title="Bỏ">×</button></span>`).join("");
   const box = $("#noticeRefSaved"); if(!box) return;
   const d = STATE.noticeDraft;
-  const list = (STATE.noticeList || []).filter(n=> String(n.id) !== String(STATE.editingNoticeId)).slice(0, 12);
+  const list = noticeCurrentList().filter(n=> String(n.id) !== String(STATE.editingNoticeId)).slice(0, 12);
   if(!list.length){ box.innerHTML = `<div class="notice-ref-empty">Chưa có thông báo nào đã lưu để chọn làm tham chiếu — có thể thêm file .pptx thông báo cũ ở nút bên dưới.</div>`; return; }
   const ticked = new Set(STATE.noticeRefs.filter(r=> r.kind === "notice").map(r=> r.id));
   box.innerHTML = `<div class="notice-ref-saved-title">Chọn thông báo đã lưu liên quan:</div>` + list.map(n=>{
@@ -20475,7 +20509,7 @@ function bindNoticeRefs(overlay){
     const id = "n:" + cb.dataset.refNotice;
     STATE.noticeRefs = STATE.noticeRefs.filter(r=> r.id !== id);
     if(cb.checked){
-      const rec = STATE.noticeList.find(n=> String(n.id) === cb.dataset.refNotice);
+      const rec = noticeCurrentList().find(n=> String(n.id) === cb.dataset.refNotice);
       if(rec){
         const c = noticeNormalizeContent(rec.content, rec.notice_type, rec.system_name);
         STATE.noticeRefs.push({ id, name: `${rec.title} (${fmtBrdDateTime(rec.updated_at)})`, kind:"notice", text: noticeLangText(c, "vi") });
@@ -20546,14 +20580,14 @@ async function saveNotice(overlay){
   try{
     let error;
     if(STATE.editingNoticeId){
-      ({ error } = await STATE.sb.from(NOTICE_TABLE).update(payload).eq("id", STATE.editingNoticeId));
+      ({ error } = await STATE.sb.from(noticeTableName()).update(payload).eq("id", STATE.editingNoticeId));
     }else{
       payload.created_by = STATE.userEmail || null;
-      ({ error } = await STATE.sb.from(NOTICE_TABLE).insert(payload).select().single());
+      ({ error } = await STATE.sb.from(noticeTableName()).insert(payload).select().single());
     }
     if(error){
       const m = String(error.message || "");
-      if(/notice_records/i.test(m) && /(does not exist|could not find|schema cache)/i.test(m)) toast(`Chưa có bảng ${NOTICE_TABLE} trong Supabase. Hãy chạy file notice_records.sql trong SQL Editor rồi lưu lại.`, "err");
+      if(/notice_records/i.test(m) && /(does not exist|could not find|schema cache)/i.test(m)) toast(`Chưa có bảng ${noticeTableName()} trong Supabase. Hãy chạy file ${noticeIsEb2b() ? "eb2b_notice_records.sql" : "notice_records.sql"} trong SQL Editor rồi lưu lại.`, "err");
       else toast("Lưu thông báo thất bại: " + m, "err");
       return;
     }
@@ -20561,17 +20595,20 @@ async function saveNotice(overlay){
     STATE.noticeDirty = false;
     toast(STATE.editingNoticeId ? "Đã cập nhật thông báo" : "Đã lưu thông báo", "ok");
     overlay.classList.remove("show");
-    await fetchNoticeList(); renderNoticeList();
+    if(noticeIsEb2b()){ if(typeof window.__eb2bReload === "function") await window.__eb2bReload(); }
+    else { await fetchNoticeList(); renderNoticeList(); }
   }catch(err){
     toast("Lưu thông báo thất bại: " + (err && err.message ? err.message : "Lỗi không xác định"), "err");
   }finally{ btn.disabled = false; btn.textContent = label; }
 }
 
-async function deleteNotice(rec){
+async function deleteNotice(rec, opts){
+  const eb2b = !!(opts && opts.eb2b);
   if(!canDeleteData()){ toast("Bạn không có quyền xóa dữ liệu.", "err"); return; }
-  const { error } = await STATE.sb.from(NOTICE_TABLE).update({ deleted_at: new Date().toISOString(), deleted_by: STATE.userEmail || null }).eq("id", rec.id);
+  const { error } = await STATE.sb.from(eb2b ? EB2B_NOTICE_TABLE : NOTICE_TABLE).update({ deleted_at: new Date().toISOString(), deleted_by: STATE.userEmail || null }).eq("id", rec.id);
   if(error){ toast("Xóa thông báo thất bại: " + error.message, "err"); return; }
   toast("Đã chuyển thông báo vào Recycle Bin", "ok");
+  if(eb2b){ if(typeof window.__eb2bReload === "function") await window.__eb2bReload(); return; }
   await fetchNoticeList(); renderNoticeList();
 }
 
@@ -20592,9 +20629,10 @@ const RECYCLE_TABLES = [
   { key:"eb2b_uat", table:"eb2b_uat_testcase", labelField:"test_case_id", titleField:"scenario",       bucket:"eb2b-attachments" },
   { key:"eb2b_rel", table:"eb2b_release_prd",  labelField:"release_id",   titleField:"release_name" },
   { key:"eb2b_brd", table:"eb2b_brd_records",  labelField:"brd_title",    titleField:"" },
+  { key:"eb2b_notice", table:"eb2b_notice_records", labelField:"title",    titleField:"system_name" },
   { key:"eb2b_weekly_mom", table:"eb2b_weekly_mom", labelField:"meeting_date", titleField:"vendor" },
 ];
-const RECYCLE_TYPE_LABEL = { cr:"Change Request", tc:"Test Case", rel:"Release / PRD", brd:"BRD", notice:"Thông báo", weekly_mom:"Weekly MoM", eb2b_cr:"CR (e-B2B)", eb2b_uat:"Test Case (e-B2B)", eb2b_rel:"Release / PRD (e-B2B)", eb2b_brd:"BRD (e-B2B)", eb2b_weekly_mom:"Weekly MoM (e-B2B)" };
+const RECYCLE_TYPE_LABEL = { cr:"Change Request", tc:"Test Case", rel:"Release / PRD", brd:"BRD", notice:"Thông báo", weekly_mom:"Weekly MoM", eb2b_cr:"CR (e-B2B)", eb2b_uat:"Test Case (e-B2B)", eb2b_rel:"Release / PRD (e-B2B)", eb2b_brd:"BRD (e-B2B)", eb2b_notice:"Thông báo (e-B2B)", eb2b_weekly_mom:"Weekly MoM (e-B2B)" };
 
 /* Recycle Bin real-time
    - Kênh realtime của mọi bảng dữ liệu (DMS + e-B2B) gọi scheduleRecycleSync().
@@ -22568,7 +22606,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     crDensity: localStorage.getItem("eb2bCrDensity") || "comfortable",
     crSelection: new Set(),
     rows: {
-      cr: [], uat: [], release: [], brd: [], weekly_mom: [],
+      cr: [], uat: [], release: [], brd: [], notice: [], weekly_mom: [],
       statuses: [], sub_statuses: [], evidence_steps: [], attachment_categories: [], attachments: []
     },
      uatFilters: {cr:"", result:"", testor:"", owner:"", search:""},
@@ -22602,6 +22640,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     uat: "eb2b_uat_testcase",
     release: "eb2b_release_prd",
     brd: "eb2b_brd_records",
+    notice: "eb2b_notice_records",
     weekly_mom: "eb2b_weekly_mom",
     statuses: "eb2b_statuses",
     sub_statuses: "eb2b_sub_statuses",
@@ -22625,11 +22664,12 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     uat: ["UAT Test Case", "Test case UAT cho từng Change Request của e-B2B"],
     release: ["Release / PRD", "Thông tin phát hành cho từng Change Request của e-B2B"],
     brd: ["Tạo BRD", "Nhập thông tin và xuất file BRD của e-B2B theo template chuẩn"],
+    notice: ["Tạo Thông Báo", "AI soạn thông báo Issue / Release / Thay đổi song ngữ theo mẫu chuẩn — review và xuất PowerPoint"],
     weekly_mom: ["Weekly MoM", "Biên bản họp Weekly e-B2B với Vendor và DE"]
   };
   const EB2B_TABS = [
     ["dashboard", "Dashboard"], ["cr", "CR Log"], ["uat", "UAT Test Case"],
-    ["release", "Release / PRD"], ["brd", "Tạo BRD"], ["weekly_mom", "Weekly MoM"]
+    ["release", "Release / PRD"], ["brd", "Tạo BRD"], ["notice", "Tạo Thông Báo"], ["weekly_mom", "Weekly MoM"]
   ];
   const EB2B_CONFIG = {
     statuses: { label:"Status", table:"eb2b_statuses", defaultColor:"#64748b" },
@@ -22710,6 +22750,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
       body.eb2b-active.eb2b-uat-active .eb2b-uat-top-actions,
       body.eb2b-active.eb2b-release-active .eb2b-release-top-actions,
       body.eb2b-active.eb2b-brd-active .eb2b-brd-top-actions,
+      body.eb2b-active.eb2b-notice-active .eb2b-notice-top-actions,
       body.eb2b-active.eb2b-weekly-active .eb2b-weekly-top-actions,
       body.eb2b-active.eb2b-dashboard-active .eb2b-dashboard-top-actions{display:flex}
       .eb2b-shell{display:grid;gap:16px}
@@ -22916,6 +22957,9 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
        #eb2bViewRoot .cr-filter-menu,#eb2bViewRoot .eb2b-cr-tool-popover,#eb2bViewRoot .tb-menu{animation:crFilterMenuIn var(--duration-base) var(--ease-decel) both}
        #eb2bViewRoot .cr-filter-reset:hover,#eb2bViewRoot .cr-filter-option:hover,#eb2bViewRoot .table-tool-btn:hover{transition:var(--transition-hover)}
        #eb2bViewRoot .eb2b-muted,#eb2bViewRoot .eb2b-file-sub,#eb2bViewRoot .weekly-mom-note,#eb2bViewRoot .brd-toolbar-note{color:var(--text-muted)}
+       /* Tạo Thông Báo e-B2B: khớp 1-1 với view DMS (#view-notice) */
+       #eb2bViewRoot .brd-workspace.eb2b-notice-ws{font-size:16px}
+       #eb2bViewRoot .eb2b-notice-ws .brd-toolbar-note{color:#7c92a1}
        #eb2bViewRoot .id-chip,#eb2bViewRoot .cell-id{font-family:var(--font-mono)}
        #eb2bViewRoot.eb2b-view-enter{animation:eb2bViewIn var(--duration-slow) var(--ease-decel) both}
        body.eb2b-active #topbarTitle.eb2b-header-swap{animation:eb2bHeaderSwap var(--duration-base) var(--ease-decel) both}
@@ -23098,6 +23142,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
          <div class="eb2b-context-actions eb2b-dashboard-top-actions" id="eb2bDashTopActions"><button class="btn btn-ghost btn-sm tb-btn" id="eb2bProgressReportTop" type="button" title="Tải báo cáo tiến độ CR và UAT"><mi-icon name="download" size="14" stroke-width="2.5"></mi-icon><span class="report-label">Tải báo cáo</span></button><button class="btn btn-ghost btn-sm tb-btn" id="eb2bEvidenceZipTop" type="button" title="Tải toàn bộ ảnh evidence theo cấu trúc thư mục"><mi-icon name="folder-down" size="14" stroke-width="2.5"></mi-icon><span class="evidence-zip-label">Tải ảnh</span></button></div>
          <div class="eb2b-context-actions eb2b-release-top-actions" id="eb2bReleaseTopActions"><button class="btn btn-primary" id="eb2bAddRelTop" type="button"><mi-icon name="plus" size="14" stroke-width="2.5"></mi-icon> Thêm Release</button></div>
          <div class="eb2b-context-actions eb2b-brd-top-actions" id="eb2bBrdTopActions"><button class="btn btn-primary" id="eb2bAddBrdTop" type="button"><mi-icon name="plus" size="14" stroke-width="2.5"></mi-icon> Tạo BRD mới</button></div>
+         <div class="eb2b-context-actions eb2b-notice-top-actions" id="eb2bNoticeTopActions"><button class="btn btn-primary" id="eb2bAddNoticeTop" type="button"><mi-icon name="plus" size="14" stroke-width="2.5"></mi-icon> Tạo thông báo mới</button></div>
          <div class="eb2b-context-actions eb2b-weekly-top-actions" id="eb2bWeeklyTopActions"><button class="btn btn-primary" id="eb2bAddWeeklyTop" type="button"><mi-icon name="plus" size="14" stroke-width="2.5"></mi-icon> Tạo biên bản Weekly</button><button class="btn btn-ghost btn-sm tb-btn" id="eb2bWeeklyImportTop" type="button" title="Nhập biên bản Weekly từ Excel"><mi-icon name="upload" size="14" stroke-width="2.5"></mi-icon>Nhập Excel</button><button class="btn btn-ghost btn-sm tb-btn" id="eb2bWeeklyDownloadTop" type="button" title="Tải Excel biên bản mới nhất"><mi-icon name="download" size="14" stroke-width="2.5"></mi-icon>Tải Excel</button></div>`);
      }
      const sidebar = $e("#sidebar");
@@ -23110,6 +23155,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
         uat: `<mi-icon name="square-check-big" stroke-width="2"></mi-icon>`,
         release: `<mi-icon name="rocket" stroke-width="2"></mi-icon>`,
         brd: `<mi-icon name="file-text" stroke-width="2"></mi-icon>`,
+        notice: `<mi-icon name="mail" stroke-width="2"></mi-icon>`,
         weekly_mom: `<mi-icon name="calendar-days" stroke-width="2"></mi-icon>`
       };
        (eb2bMount || sidebarFoot).insertAdjacentHTML("beforebegin", `
@@ -23200,7 +23246,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     document.body.classList.add("eb2b-active");
     document.body.classList.toggle("eb2b-cr-active", tab === "cr");
     document.body.classList.toggle("eb2b-dashboard-active", tab === "dashboard");
-    ["uat","release","brd","weekly"].forEach(name=>document.body.classList.toggle(`eb2b-${name}-active`, tab === (name === "weekly" ? "weekly_mom" : name)));
+    ["uat","release","brd","notice","weekly"].forEach(name=>document.body.classList.toggle(`eb2b-${name}-active`, tab === (name === "weekly" ? "weekly_mom" : name)));
     eb2bSetHeader(tab);
     $$e("#eb2bNav [data-eb2b-tab]").forEach(n=>n.classList.toggle("active", n.dataset.eb2bTab === tab));
     $e("#navEb2bWorkspace")?.classList.add("is-context");
@@ -23220,7 +23266,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
   }
 
   function eb2bHide(){
-    document.body.classList.remove("eb2b-active", "eb2b-dashboard-active", "eb2b-cr-active", "eb2b-uat-active", "eb2b-release-active", "eb2b-brd-active", "eb2b-weekly-active");
+    document.body.classList.remove("eb2b-active", "eb2b-dashboard-active", "eb2b-cr-active", "eb2b-uat-active", "eb2b-release-active", "eb2b-brd-active", "eb2b-notice-active", "eb2b-weekly-active");
     eb2bCloseOverlays();
     $$e("#eb2bNav [data-eb2b-tab]").forEach(n=>n.classList.remove("active"));
     $e("#navEb2bWorkspace")?.classList.remove("is-context");
@@ -23245,7 +23291,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
      Được DMS (initShell) gọi ngay sau setView(): nếu lần trước người dùng đang
      ở e-B2B thì mở lại đúng tab đó. Nếu shell e-B2B chưa dựng xong (script
      chạy trước DOMContentLoaded) thì thử lại vài lần rồi bỏ qua. */
-  const EB2B_RESTORABLE_TABS = new Set(["dashboard","cr","uat","release","brd","weekly_mom"]);
+  const EB2B_RESTORABLE_TABS = new Set(["dashboard","cr","uat","release","brd","notice","weekly_mom"]);
   window.__eb2bRestoreSavedTab = function(attempt){
     let ws = null, tab = null;
     try{
@@ -23288,12 +23334,14 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     EB2B.loading = true;
     const reads = Object.entries(EB2B_TABLES).map(async ([key,table])=>{
       const isConfig = ["statuses","sub_statuses","evidence_steps","attachment_categories"].includes(key);
-      const orderField = isConfig ? "sort_order" : (key === "brd" ? "updated_at" : "created_at");
+      const orderField = isConfig ? "sort_order" : ((key === "brd" || key === "notice") ? "updated_at" : "created_at");
       let request = sb.from(table).select("*");
       if(!isConfig) request = request.is("deleted_at", null);
       const result = await request.order(orderField, {ascending:false});
+      if(key === "notice") EB2B.noticeError = result.error ? result.error.message : null;
       if(result.error){
-        if(!["statuses","sub_statuses","evidence_steps","attachment_categories"].includes(key)){
+        // Bảng thông báo: lỗi hiện ngay trong tab (kèm hướng dẫn chạy SQL), không bật toast mỗi lần tải.
+        if(key !== "notice" && !["statuses","sub_statuses","evidence_steps","attachment_categories"].includes(key)){
           eToast(`EB2B: không tải được ${table}: ${result.error.message}`, "warn");
         }
         EB2B.rows[key] = [];
@@ -23318,7 +23366,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
   }
 
   function eb2bUpdateNavCounts(){
-    const pairs = {cr:"cr",uat:"uat",release:"release",brd:"brd",weekly_mom:"weekly_mom"};
+    const pairs = {cr:"cr",uat:"uat",release:"release",brd:"brd",notice:"notice",weekly_mom:"weekly_mom"};
     Object.entries(pairs).forEach(([key,rowKey])=>{
       const n = $e("#eb2bNavCount" + key);
       if(n) n.textContent = String(EB2B.rows[rowKey].length);
@@ -23330,7 +23378,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     const renderers = {
       dashboard: eb2bRenderDashboard, cr: eb2bRenderCrLog,
        uat: eb2bRenderUat, release: ()=>eb2bRenderDataTable("release"),
-      brd: ()=>eb2bRenderDataTable("brd"), weekly_mom: ()=>eb2bRenderDataTable("weekly_mom")
+      brd: ()=>eb2bRenderDataTable("brd"), notice: eb2bRenderNotice, weekly_mom: ()=>eb2bRenderDataTable("weekly_mom")
     };
     (renderers[EB2B.activeTab] || renderers.dashboard)();
   }
@@ -24709,6 +24757,26 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
     $all("[data-eb2b-brd-act]",c).forEach(btn=>btn.addEventListener("click",ev=>{ev.stopPropagation();const row=EB2B.rows.brd.find(x=>String(x.id)===String(btn.closest("[data-eb2b-brd]")?.dataset.eb2bBrd));if(!row)return;if(btn.dataset.eb2bBrdAct==="edit")eb2bOpenModal("brd",row);else if(btn.dataset.eb2bBrdAct==="word")eb2bExportBrdWord(row);else eb2bDelete("brd",row);}));
   }
 
+  /* Tạo Thông Báo e-B2B — CÙNG bố cục + thẻ + form + AI + xuất PowerPoint với DMS
+     (noticeCardHtml / openNoticeModal / exportNoticePptx là code dùng chung), chỉ khác
+     nguồn dữ liệu: bảng eb2b_notice_records. */
+  function eb2bRenderNotice(){
+    const c=$e("#eb2bContent"); if(!c) return;
+    const rows=EB2B.rows.notice||[];
+    let body;
+    if(EB2B.noticeError){
+      body=`<div class="brd-error">Không tải được danh sách thông báo: ${eEsc(EB2B.noticeError)}<br><span style="font-size:11.5px;">Có thể bảng <code>${EB2B_TABLES.notice}</code> chưa được tạo trong Supabase — chạy file <code>eb2b_notice_records.sql</code> đi kèm trong SQL Editor.</span></div>`;
+    }else if(!rows.length){
+      body=`<div class="brd-empty"><div class="brd-empty-icon"><mi-icon name="mail" stroke-width="2"></mi-icon></div><b>Chưa có thông báo nào</b>Bấm “Tạo thông báo mới” ở góc trên để AI soạn bản VIE + ENG.</div>`;
+    }else{
+      body=rows.map(noticeCardHtml).join("");
+    }
+    c.innerHTML=`<div class="brd-workspace eb2b-notice-ws"><div class="brd-toolbar"><div class="brd-toolbar-copy"><div class="brd-toolbar-icon"><mi-icon name="mail" stroke-width="2"></mi-icon></div><div><div class="brd-toolbar-title">Danh sách thông báo hệ thống</div><div class="brd-toolbar-note">AI soạn thông báo Issue / Release / Thay đổi / Bảo trì song ngữ theo mẫu chuẩn — review rồi xuất PowerPoint (Slide 1 VIE, Slide 2 ENG)</div></div></div><div class="brd-count"><b id="eb2bNoticeCount">${rows.length}</b> thông báo</div></div><div class="brd-grid" id="eb2bNoticeGrid">${body}</div></div>`;
+    const grid=$e("#eb2bNoticeGrid",c);
+    if(grid && rows.length && !EB2B.noticeError) bindNoticeCardActions(grid,{eb2b:true});
+  }
+  window.__eb2bNoticeList = ()=>EB2B.rows.notice||[];
+
   function eb2bRenderWeeklyMom(){
     const c=$e("#eb2bContent"), allRows=EB2B.rows.weekly_mom;
     const eb2bTypeOf = record=> (record && record.meeting_type === "de" ? "de" : "vendor");
@@ -25388,6 +25456,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
       if(ev.target.closest("#eb2bAddTcTop")){eb2bUatOpenModal(null);return;}
       if(ev.target.closest("#eb2bAddRelTop")){eb2bOpenModal("release",null);return;}
       if(ev.target.closest("#eb2bAddBrdTop")){window.__brdFromEb2b=true;openBrdModal(null);return;}
+      if(ev.target.closest("#eb2bAddNoticeTop")){openNoticeModal(null,{eb2b:true});return;}
       if(ev.target.closest("#eb2bAddWeeklyTop")){window.__weeklyFromEb2b=true;window.__eb2bWeeklyRecord=null;openWeeklyMomModal(null);return;}
       if(ev.target.closest("#eb2bWeeklyImportTop")){
         if(EB2B.weeklyMomActiveType === "de"){
@@ -25453,7 +25522,7 @@ document.addEventListener("DOMContentLoaded", initOfflineDetection);
   let eb2bRtStarted = false, eb2bRtDown = false, eb2bRtTimer = null, eb2bRtHiddenAt = 0;
 
   function eb2bRtSort(key){
-    const f = EB2B_RT_CONFIG.has(key) ? "sort_order" : (key === "brd" ? "updated_at" : "created_at");
+    const f = EB2B_RT_CONFIG.has(key) ? "sort_order" : ((key === "brd" || key === "notice") ? "updated_at" : "created_at");
     // Cùng thứ tự với eb2bLoad(): giảm dần, NULL đứng trước (mặc định của Postgres).
     EB2B.rows[key].sort((a,b)=>{
       const x = a[f], y = b[f];
