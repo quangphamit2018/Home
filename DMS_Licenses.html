@@ -4104,10 +4104,10 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       return state.search.trim() ? `${nf(v.total)} kết quả / ${nf(v.rows.length)} dòng` : `${nf(v.rows.length)} dòng`;
     }
 
-    // ---------- Template Quý (Central User list): đúng 8 cột như mẫu 08_Oct_Central.xlsx ----------
-    const QUARTER_COLS = ["UserName", "Description", "EmployeeCode", "EmployeeName", "Email", "RoleName", "TerritoryHierarchy", "IsActive"];
-    const QUARTER_KEYS = ["username", "description", "employee_code", "employee_name", "email", "role_name", "territory_hierarchy", "is_active"];
-    const QUARTER_WIDTHS = [10.43, 46.29, 15, 27.86, 34.29, 29.29, 25, 8.14];
+    // ---------- Template Quý (Central User list): 8 cột như mẫu 08_Oct_Central.xlsx + 2 cột ngày đăng nhập (bổ sung 12/2026) ----------
+    const QUARTER_COLS = ["UserName", "Description", "EmployeeCode", "EmployeeName", "Email", "RoleName", "TerritoryHierarchy", "IsActive", "Central Last Login Time", "Enterprise Report Last Login Time"];
+    const QUARTER_KEYS = ["username", "description", "employee_code", "employee_name", "email", "role_name", "territory_hierarchy", "is_active", "last_login_time", "enterprise_report_last_login_time"];
+    const QUARTER_WIDTHS = [10.43, 46.29, 15, 27.86, 34.29, 29.29, 25, 8.14, 23, 32];
     // ---------- Template Quý (DMS Userlist): đúng 9 cột như mẫu 08_Oct_DT.xlsx ----------
     const DMS_QUARTER_COLS = ["Region Code", "Region", "DTACTIVESTATUS", "Tenant", "USERACTIVESTATUS", "UserName", "ExpireDate", "Email", "RoleName"];
     const DMS_QUARTER_KEYS = ["region_code", "region", "dt_active_status", "tenant", "user_active_status", "username", "expire_date", "email", "role_name"];
@@ -4147,7 +4147,7 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       const asNum = x => { const t = String(x).trim(); return /^[1-9]\d{0,14}$/.test(t) ? Number(t) : t; };   // UserName/EmployeeCode dạng số → ghi số (như mẫu), mã có số 0 đầu hoặc chữ → giữ chữ
       const aoa = rows.map(r => QUARTER_KEYS.map(k => {
         const val = r[k];
-        if (val == null || String(val).trim() === "") return null;
+        if (val == null || String(val).trim() === "" || String(val).trim().toUpperCase() === "NULL") return null;   // "NULL" (dữ liệu cũ) → ô trống
         return (k === "username" || k === "employee_code") ? asNum(val) : String(val);
       }));
       if (window.ExcelJS) {
@@ -4155,7 +4155,8 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
         const side = { style: "thin" }, border = { top: side, left: side, bottom: side, right: side };
         const hdr = ws.addRow(QUARTER_COLS);
         hdr.eachCell(c => { c.font = { name: "Aptos Narrow", size: 11, bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2CEEF" } }; c.border = border; });
-        aoa.forEach(vals => ws.addRow(vals).eachCell({ includeEmpty: true }, (c, i) => { c.font = { name: "Aptos Narrow", size: 11 }; c.border = border; if (i === QUARTER_COLS.length) c.numFmt = "@"; }));
+        const textFrom = QUARTER_KEYS.indexOf("is_active") + 1;   // IsActive + 2 cột ngày đăng nhập giữ dạng chữ (@)
+        aoa.forEach(vals => { const row = ws.addRow(vals); for (let i = 1; i <= QUARTER_COLS.length; i++) { const c = row.getCell(i); c.font = { name: "Aptos Narrow", size: 11 }; c.border = border; if (i >= textFrom) c.numFmt = "@"; } });   // kẻ viền đủ mọi cột kể cả ô trống cuối dòng
         QUARTER_WIDTHS.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
         const buf = await wb.xlsx.writeBuffer();
         const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([buf], { type: XLSX_MIME })), download: fileName });
