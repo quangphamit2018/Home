@@ -2798,9 +2798,20 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       ["username", "UserName", true], ["password_expiry_date", "PasswordExpiryDate"], ["description", "Description"],
       ["employee_code", "EmployeeCode"], ["employee_name", "EmployeeName"], ["date_of_birth", "DateOfBirth"],
       ["date_of_joining", "DateOfJoining"], ["email", "Email"], ["role_name", "RoleName"],
-      ["territory_hierarchy", "TerritoryHierarchy"], ["last_login_time", "LastLoginTime"],
+      ["territory_hierarchy", "TerritoryHierarchy"], ["last_login_time", "Central Last Login Time"],
+      ["enterprise_report_last_login_time", "Enterprise Report Last Login Time"],
       ["created_datetime", "CreatedDateTime"], ["modified_datetime", "ModifiedDateTime"], ["is_active", "IsActive"]
     ];
+    // Tên cột thay thế khi import (file mẫu cũ / mới đều đọc được). File userlist từ 12/2026 tách "LastLoginTime"
+    // của Central thành "Central Last Login Time" + "Enterprise Report Last Login Time".
+    const HEADER_ALIASES = {
+      "Central Last Login Time": ["Central Last Login Time", "CentralLastLoginTime", "LastLoginTime", "Last Login Time"],
+      "Enterprise Report Last Login Time": ["Enterprise Report Last Login Time", "EnterpriseReportLastLoginTime", "ER Last Login Time"],
+      "LastLoginTime": ["LastLoginTime", "Last Login Time"],
+      "Region Code": ["Region Code", "RegionCode"]
+    };
+    // Cột mới có thể chưa được tạo trong Supabase → khi upsert báo thiếu cột thì tự bỏ cột đó và ghi tiếp (không làm hỏng import).
+    const missingColumns = { dms_users: new Set(), central_users: new Set() };
 
     // Cấu hình License DMS: đọc/ghi ở bảng Supabase "app_settings" (key/value), Super-admin chỉnh trong "Quản lý dữ liệu"
     const LICENSE_SETTINGS_TABLE = "app_settings";
@@ -9096,10 +9107,34 @@ function renderProFocM() {
     function normalizeHeader(value) {
       return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
     }
+    // Tìm cột theo tên chuẩn hoặc tên thay thế (HEADER_ALIASES). Trả về tên cột thực trong file, hoặc null.
+    function findHeader(headers, label) {
+      const wantedList = (HEADER_ALIASES[label] || [label]).map(normalizeHeader);
+      for (const w of wantedList) { const k = headers.find(h => normalizeHeader(h) === w); if (k) return k; }
+      return null;
+    }
+    function cleanCell(v) {
+      if (v === null || v === undefined) return null;
+      const s = String(v).trim();
+      return s === "" ? null : s;
+    }
     function valueFrom(row, label) {
-      const wanted = normalizeHeader(label);
-      const key = Object.keys(row).find(k => normalizeHeader(k) === wanted);
-      return key ? (row[key] === null || row[key] === undefined ? null : String(row[key])) : null;
+      const key = findHeader(Object.keys(row), label);
+      return key ? cleanCell(row[key]) : null;
+    }
+    // Map nhanh: dò cột 1 lần cho cả sheet (thay vì dò lại từng dòng)
+    function mapSheetRows(sheetRows, fields) {
+      const headers = [...new Set(sheetRows.flatMap(r => Object.keys(r)))];
+      const colOf = fields.map(([key, label]) => [key, findHeader(headers, label)]);
+      const now = new Date().toISOString();
+      const rows = sheetRows.map(row => {
+        const payload = {};
+        colOf.forEach(([key, col]) => payload[key] = col ? cleanCell(row[col]) : null);
+        payload.updated_at = now;
+        return payload;
+      }).filter(row => row.username);
+      const missing = fields.filter((_, i) => !colOf[i][1]).map(([, label]) => label);
+      return { rows, missing, extra: headers.filter(h => !colOf.some(([, c]) => c === h) && !/^__EMPTY/.test(h)) };
     }
     function mapSheetRow(row, fields) {
       const payload = {};
@@ -9107,12 +9142,27 @@ function renderProFocM() {
       payload.updated_at = new Date().toISOString();
       return payload;
     }
+    // Lấy tên cột bị báo thiếu từ lỗi PostgREST (PGRST204: "Could not find the 'x' column of 't' in the schema cache")
+    function missingColumnFrom(error) {
+      const m = String(error?.message || "").match(/find the '([^']+)' column/i) || String(error?.message || "").match(/column "?([a-z0-9_]+)"? of relation .* does not exist/i);
+      return m ? m[1] : null;
+    }
+    const stripCols = (rows, table) => missingColumns[table]?.size ? rows.map(r => { const o = { ...r }; missingColumns[table].forEach(c => delete o[c]); return o; }) : rows;
+    async function safeUpsert(table, rows) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { error } = await state.supabase.from(table).upsert(stripCols(rows, table), { onConflict: "username" });
+        if (!error) return;
+        const col = missingColumnFrom(error);
+        if (!col || col === "username" || missingColumns[table]?.has(col)) throw error;
+        missingColumns[table].add(col);
+      }
+      throw new Error(`Bảng ${table} thiếu quá nhiều cột so với file import.`);
+    }
     async function upsertBatches(table, rows, onChunk) {
       const chunkSize = 400;
       for (let i = 0; i < rows.length; i += chunkSize) {
         const chunk = rows.slice(i, i + chunkSize);
-        const { error } = await state.supabase.from(table).upsert(chunk, { onConflict: "username" });
-        if (error) throw error;
+        await safeUpsert(table, chunk);
         onChunk?.(chunk.length);
       }
     }
@@ -9137,9 +9187,12 @@ function renderProFocM() {
         const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: false });
         const getSheet = (expected) => workbook.Sheets[workbook.SheetNames.find(name => normalizeHeader(name) === normalizeHeader(expected)) || expected];
         const dmsSheet = getSheet("DMS Userlist"), centralSheet = getSheet("Central User list");
-        if (!dmsSheet || !centralSheet) throw new Error("File phải có đúng hai sheet: DMS Userlist và Central User list.");
-        const dmsRows = XLSX.utils.sheet_to_json(dmsSheet, { defval: null }).map(row => mapSheetRow(row, DMS_FIELDS)).filter(row => row.username);
-        const centralRows = XLSX.utils.sheet_to_json(centralSheet, { defval: null }).map(row => mapSheetRow(row, CENTRAL_FIELDS)).filter(row => row.username);
+        if (!dmsSheet || !centralSheet) throw new Error(`File phải có hai sheet: "DMS User list" (hoặc DMS Userlist) và "Central User list". Sheet trong file: ${workbook.SheetNames.join(", ")}.`);
+        const dmsMap = mapSheetRows(XLSX.utils.sheet_to_json(dmsSheet, { defval: null }), DMS_FIELDS);
+        const centralMap = mapSheetRows(XLSX.utils.sheet_to_json(centralSheet, { defval: null }), CENTRAL_FIELDS);
+        if (dmsMap.missing.includes("UserName") || centralMap.missing.includes("UserName")) throw new Error("Không tìm thấy cột UserName trong sheet.");
+        const dmsRows = dmsMap.rows, centralRows = centralMap.rows;
+        missingColumns.dms_users.clear(); missingColumns.central_users.clear();
         const totalRows = dmsRows.length + centralRows.length;
         const totalSteps = totalRows + 1; // +1 bước ghi lịch sử import
         let done = 0;
@@ -9157,9 +9210,15 @@ function renderProFocM() {
         const { error: logError } = await state.supabase.from("import_logs").insert({ file_name: file.name, dms_rows: dmsRows.length, central_rows: centralRows.length, imported_by: state.session.user.id, status: "success" });
         if (logError) throw logError;
         setStatus("Hoàn tất", totalSteps, totalSteps);
+        const notes = [];
+        if (dmsMap.missing.length) notes.push(`DMS User list thiếu cột: <b>${dmsMap.missing.map(escapeHtml).join(", ")}</b> (để trống).`);
+        if (centralMap.missing.length) notes.push(`Central User list thiếu cột: <b>${centralMap.missing.map(escapeHtml).join(", ")}</b> (để trống).`);
+        if (dmsMap.extra.length) notes.push(`DMS User list có cột chưa dùng: ${dmsMap.extra.map(escapeHtml).join(", ")}.`);
+        if (centralMap.extra.length) notes.push(`Central User list có cột chưa dùng: ${centralMap.extra.map(escapeHtml).join(", ")}.`);
+        ["dms_users", "central_users"].forEach(t => { if (missingColumns[t].size) notes.push(`⚠ Bảng Supabase <b>${t}</b> chưa có cột <b>${[...missingColumns[t]].map(escapeHtml).join(", ")}</b> nên dữ liệu cột này CHƯA được lưu. Chạy SQL: <code>${[...missingColumns[t]].map(c => `alter table public.${t} add column if not exists ${escapeHtml(c)} text;`).join(" ")}</code> rồi import lại.`); });
         if (status) status.innerHTML = renderImportResult("success", "Import thành công",
-          `Đã upsert <b>${nf(dmsRows.length)}</b> dòng <b>DMS Userlist</b> và <b>${nf(centralRows.length)}</b> dòng <b>Central User list</b>. Dòng trùng UserName đã được cập nhật đè.`);
-        toast("Import masterdata thành công.", "success"); await loadData();
+          `Đã upsert <b>${nf(dmsRows.length)}</b> dòng <b>DMS Userlist</b> và <b>${nf(centralRows.length)}</b> dòng <b>Central User list</b>. Dòng trùng UserName đã được cập nhật đè.${notes.length ? `<ul style="margin:8px 0 0 18px;padding:0">${notes.map(n => `<li>${n}</li>`).join("")}</ul>` : ""}`);
+        toast(missingColumns.central_users.size || missingColumns.dms_users.size ? "Import xong — có cột chưa có trong Supabase, xem chi tiết." : "Import masterdata thành công.", missingColumns.central_users.size || missingColumns.dms_users.size ? "error" : "success"); await loadData();
       } catch (error) {
         try { await state.supabase.from("import_logs").insert({ file_name: file.name, imported_by: state.session.user.id, status: "error", error_message: error.message }); } catch (_) {}
         if (status) status.innerHTML = renderImportResult("error", "Import thất bại", escapeHtml(error.message));
@@ -9177,8 +9236,7 @@ function renderProFocM() {
       $("#save-record").addEventListener("click", async () => {
         const form = $("#record-form"); if (!form.reportValidity()) return;
         const payload = {}; fields.forEach(([field]) => payload[field] = $(`#field-${field}`).value || null); payload.updated_at = new Date().toISOString();
-        const { error } = await state.supabase.from(table).upsert(payload, { onConflict: "username" });
-        if (error) return toast(`Không lưu được: ${error.message}`, "error");
+        try { await safeUpsert(table, [payload]); } catch (error) { return toast(`Không lưu được: ${error.message}`, "error"); }
         close(); toast("Đã lưu bản ghi.", "success"); await loadData();
       });
     }
