@@ -2802,6 +2802,7 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       ["enterprise_report_last_login_time", "Enterprise Report Last Login Time"],
       ["created_datetime", "CreatedDateTime"], ["modified_datetime", "ModifiedDateTime"], ["is_active", "IsActive"]
     ];
+    const CENTRAL_FIELDS_IDLE = [CENTRAL_FIELDS[0], ["idle_days", "Số ngày không đăng nhập"], ...CENTRAL_FIELDS.slice(1)];
     // Tên cột thay thế khi import (file mẫu cũ / mới đều đọc được). File userlist từ 12/2026 tách "LastLoginTime"
     // của Central thành "Central Last Login Time" + "Enterprise Report Last Login Time".
     const HEADER_ALIASES = {
@@ -2836,7 +2837,9 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
     // Bộ lọc theo điều kiện license ở tab Central User list. Mặc định "used" (đúng logic tính license đang dùng:
     // TerritoryHierarchy & RoleName có giá trị, và IsActive = 1) để người xem thấy ngay danh sách account đang chiếm license.
     const LICENSE_FILTER_KEY = "masterdata_license_filter";
-    const LICENSE_FILTERS_OK = ["used", "all", "unused"];
+    const LICENSE_FILTERS_OK = ["used", "idle", "all", "unused"];
+    // Account chiếm license nhưng không đăng nhập (Central và Enterprise Report) từ IDLE_DAYS ngày trở lên → ứng viên thu hồi license.
+    const IDLE_DAYS = 90;
     const DMS_LICENSE_FILTER_KEY = "masterdata_dms_license_filter";   // bộ lọc license riêng của tab DMS Userlist
     const DMS_LICENSE_FILTERS_OK = ["dt", "it", "all"];
     const FETCH_CHUNK = 1000;   // số dòng mỗi lần gọi Supabase khi tải toàn bộ bảng
@@ -2923,10 +2926,30 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
     const licenseIsActive = (r) => ["1", "true", "y", "yes", "active"].includes(String(r?.is_active ?? "").trim().toLowerCase());
     const usesLicense = (r) => hasValue(r?.territory_hierarchy) && hasValue(r?.role_name) && licenseIsActive(r);
     // Áp bộ lọc license lên danh sách Central User list: "used" = đủ điều kiện tính license, "unused" = không đủ, "all" = không lọc.
+    // Đọc ngày dạng "2026-12-14 09:51:13.397" (chuỗi từ SQL export). NULL / rỗng / năm 1900 → null (chưa từng đăng nhập).
+    function parseLoginDate(v) {
+      const m = String(v ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+      if (!m || +m[1] < 2000) return null;
+      return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    }
+    // Lần hoạt động gần nhất = mốc muộn hơn giữa Central Last Login và Enterprise Report Last Login.
+    function lastActivity(r) {
+      const a = parseLoginDate(r?.last_login_time), b = parseLoginDate(r?.enterprise_report_last_login_time);
+      return a && b ? (a > b ? a : b) : (a || b);
+    }
+    function idleDays(r) {
+      const d = lastActivity(r); if (!d) return null;   // null = chưa từng đăng nhập
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const day = new Date(d); day.setHours(0, 0, 0, 0);
+      return Math.round((today - day) / 86400000);
+    }
+    const isIdleLicense = (r) => { if (!usesLicense(r)) return false; const n = idleDays(r); return n === null || n >= IDLE_DAYS; };
     function applyLicenseFilter(rows, mode) {
-      if (mode !== "used" && mode !== "unused") return rows;
+      if (mode !== "used" && mode !== "unused" && mode !== "idle") return rows;
       if (licenseMemo.src === rows && licenseMemo.mode === mode) return licenseMemo.out;
-      const out = mode === "used" ? rows.filter(usesLicense) : rows.filter(r => !usesLicense(r));
+      const out = mode === "used" ? rows.filter(usesLicense)
+        : mode === "idle" ? rows.filter(isIdleLicense).map(r => { const n = idleDays(r); r.idle_days = n === null ? "Chưa từng đăng nhập" : n; return r; }).sort((a, b) => (idleDays(b) ?? Infinity) - (idleDays(a) ?? Infinity))   // lâu nhất lên đầu
+        : rows.filter(r => !usesLicense(r));
       licenseMemo = { src: rows, mode, out };
       return out;
       
@@ -4064,7 +4087,8 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
 
     function getDatasetView() {
       const isDms = state.tab === "dms";
-      const fields = isDms ? DMS_FIELDS : CENTRAL_FIELDS;
+      // Bộ lọc "không đăng nhập ≥ N ngày": thêm cột tính sẵn "Số ngày không đăng nhập" (hiển thị + xuất Excel, không ghi vào DB)
+      const fields = isDms ? DMS_FIELDS : (state.licenseFilter === "idle" ? CENTRAL_FIELDS_IDLE : CENTRAL_FIELDS);
       const baseRows = state[isDms ? "dms" : "central"];
       // Bộ lọc license chỉ áp dụng cho Central User list (nơi có TerritoryHierarchy/RoleName/IsActive dùng để tính license)
       const rows = isDms ? applyDmsLicenseFilter(baseRows, state.dmsLicenseFilter) : applyLicenseFilter(baseRows, state.licenseFilter);
@@ -4346,11 +4370,14 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       } else {
         cur = state.licenseFilter;
         const used = v.baseRows.filter(usesLicense).length;
+        const idle = v.baseRows.filter(isIdleLicense).length;
         tabs = [
           { key: "used", label: "Đủ điều kiện license", count: used },
+          { key: "idle", label: `Chiếm license, không đăng nhập ≥ ${IDLE_DAYS} ngày`, count: idle },
           { key: "unused", label: "Không đủ điều kiện", count: total - used },
           { key: "all", label: "Tất cả", count: total }
         ];
+        if (cur === "idle") hint = `Đủ điều kiện license nhưng lần đăng nhập gần nhất (Central hoặc Enterprise Report, lấy mốc muộn hơn) cách hôm nay từ ${IDLE_DAYS} ngày trở lên, hoặc chưa từng đăng nhập. Sắp xếp lâu nhất lên đầu — dùng "Xuất Excel" để lấy danh sách đề xuất thu hồi.`;
       }
       return `<div class="license-filter-row">
         <span class="lf-label">Lọc theo license:</span>
@@ -4832,9 +4859,49 @@ html.sb-collapsed .sb-toggle svg { transform: rotate(180deg); }
       return `<div class="table-wrap"><table style="min-width:1040px"><thead><tr><th>Tài khoản</th><th>Role</th><th>Tab được xem</th><th>Trạng thái</th><th>Ngày đăng ký</th><th>Thao tác</th></tr></thead><tbody>${state.profiles.map(p => `<tr><td><strong>${escapeHtml(p.display_name || "—")}</strong><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(p.email)}</span></td><td><select class="role-select" data-id="${p.id}"  ${p.id === state.profile.id ? "disabled" : ""}><option value="member" ${p.role === "member" ? "selected" : ""}>Member</option><option value="senior-member" ${p.role === "senior-member" ? "selected" : ""}>Senior-member</option><option value="super-admin" ${p.role === "super-admin" ? "selected" : ""}>Super-admin</option></select></td><td>${tabPermCell(p)}</td><td>${statusBadge(p.approval_status)}</td><td>${formatDate(p.created_at)}</td><td><div style="display:flex;gap:5px;align-items:center">${p.approval_status !== "approved" ? `<button class="btn btn-secondary approve-user" data-id="${p.id}">Duyệt</button>` : ""}${p.approval_status === "approved" && p.id !== state.profile.id ? `<button class="btn btn-danger reject-user" data-id="${p.id}">Thu hồi</button>` : ""}${p.id !== state.profile.id ? `<button class="btn btn-outline-danger delete-profile" data-id="${p.id}" data-name="${escapeHtml(p.display_name || p.email)}" title="Xóa tài khoản">${ICONS.trash} Xóa</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>`;
     }
 
+    // ---------- Lịch sử import + biến động license theo tháng ----------
+    const logStats = l => { const v = l?.stats; if (!v) return null; if (typeof v === "object") return v; try { return JSON.parse(v); } catch (_) { return null; } };
+    const importerName = id => { const p = (state.profiles || []).find(x => x.id === id); return p ? (p.display_name || p.email) : (id ? (id === state.profile?.id ? (state.profile.display_name || "Bạn") : String(id).slice(0, 8) + "…") : "—"); };
+    function diffCell(x) {
+      if (!x) return "—";
+      return `<div style="white-space:nowrap"><b>${nf(x.after)}</b> dòng</div><div style="font-size:11px;color:var(--muted);white-space:nowrap"><span style="color:#15803d">+${nf(x.added)}</span> · ~${nf(x.changed)} · <span style="color:#b91c1c">−${nf(x.deleted)}</span></div>`;
+    }
+    function licCell(x, max) {
+      if (!x) return "—";
+      const over = max && x.after > max ? ` <span class="badge badge-danger">vượt ${nf(x.after - max)}</span>` : "";
+      const tip = [x.in_count ? `Vào: ${x.in.join(", ")}${x.in_count > x.in.length ? "…" : ""}` : "", x.out_count ? `Ra: ${x.out.join(", ")}${x.out_count > x.out.length ? "…" : ""}` : ""].filter(Boolean).join("\n");
+      return `<div style="white-space:nowrap" title="${escapeHtml(tip)}">${nf(x.before)} → <b>${nf(x.after)}</b>${over}</div><div style="font-size:11px;color:var(--muted);white-space:nowrap"><span style="color:#15803d">+${nf(x.in_count)} vào</span> · <span style="color:#b91c1c">−${nf(x.out_count)} ra</span></div>`;
+    }
+    // Gom theo tháng: số cuối tháng lấy từ lần import thành công gần nhất của tháng; vào/ra/thêm/xóa cộng dồn các lần trong tháng.
+    function monthlyLicenseTrend() {
+      const m = new Map();
+      [...state.logs].filter(l => l.status === "success" && logStats(l)).sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).forEach(l => {
+        const st = logStats(l), dte = new Date(l.created_at), key = `${dte.getFullYear()}-${String(dte.getMonth() + 1).padStart(2, "0")}`;
+        const cur = m.get(key) || { key, imports: 0, first: null, last: null, c_add: 0, c_del: 0, lic_in: 0, lic_out: 0, dt_in: 0, dt_out: 0 };
+        cur.imports++; cur.first = cur.first || st; cur.last = st;
+        cur.c_add += st.central?.added || 0; cur.c_del += st.central?.deleted || 0;
+        cur.lic_in += st.central?.lic?.in_count || 0; cur.lic_out += st.central?.lic?.out_count || 0;
+        cur.dt_in += st.dms?.dt?.in_count || 0; cur.dt_out += st.dms?.dt?.out_count || 0;
+        m.set(key, cur);
+      });
+      return [...m.values()].reverse();
+    }
+    function renderLicenseTrend() {
+      const rows = monthlyLicenseTrend();
+      if (!rows.length) return `<div class="empty"><strong>Chưa có số liệu biến động</strong>Từ lần import tới, mỗi lần import sẽ lưu số account thêm mới / xóa và license vào – ra để theo dõi theo tháng.</div>`;
+      return `<div class="table-wrap"><table><thead><tr><th>Tháng</th><th>Số lần import</th><th>License Central đầu → cuối tháng</th><th>Account Central vào / ra license</th><th>Central thêm mới / xóa</th><th>License DMS DT cuối tháng</th><th>DT vào / ra</th><th>Không đăng nhập ≥ ${IDLE_DAYS} ngày (cuối tháng)</th></tr></thead><tbody>${rows.map(r => {
+        const max = r.last.max_licenses, a = r.last.central?.lic?.after ?? 0;
+        return `<tr><td><strong>${r.key.slice(5)}/${r.key.slice(0, 4)}</strong></td><td>${nf(r.imports)}</td><td>${nf(r.first.central?.lic?.before ?? 0)} → <b>${nf(a)}</b>${max ? ` / ${nf(max)}${a > max ? ` <span class="badge badge-danger">vượt ${nf(a - max)}</span>` : ""}` : ""}</td><td><span style="color:#15803d">+${nf(r.lic_in)}</span> / <span style="color:#b91c1c">−${nf(r.lic_out)}</span></td><td>+${nf(r.c_add)} / −${nf(r.c_del)}</td><td>${nf(r.last.dms?.dt?.after ?? 0)}</td><td><span style="color:#15803d">+${nf(r.dt_in)}</span> / <span style="color:#b91c1c">−${nf(r.dt_out)}</span></td><td>${nf(r.last.central?.idle?.after ?? 0)}</td></tr>`;
+      }).join("")}</tbody></table></div>`;
+    }
     function renderLogsTable() {
       if (!state.logs.length) return `<div class="empty"><strong>Chưa có lịch sử</strong>Các lần import thành công và thất bại sẽ được lưu ở đây.</div>`;
-      return `<div class="table-wrap"><table><thead><tr><th>File</th><th>DMS</th><th>Central</th><th>Người import</th><th>Thời gian</th><th>Trạng thái</th></tr></thead><tbody>${state.logs.map(l => `<tr><td><strong>${escapeHtml(l.file_name)}</strong></td><td>${l.dms_rows}</td><td>${l.central_rows}</td><td>${escapeHtml(l.imported_by || "—")}</td><td>${formatDate(l.created_at)}</td><td>${l.status === "success" ? '<span class="badge badge-success">Thành công</span>' : '<span class="badge badge-danger">Lỗi</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+      return `<div style="margin:0 0 6px;font-weight:700">Biến động license theo tháng</div>${renderLicenseTrend()}
+        <div style="margin:16px 0 6px;font-weight:700">Từng lần import <span style="font-weight:400;font-size:12px;color:var(--muted)">(+ thêm mới · ~ thay đổi thông tin · − xóa; rê chuột vào cột License để xem UserName vào/ra)</span></div>
+        <div class="table-wrap"><table><thead><tr><th>File</th><th>DMS Userlist</th><th>Central User list</th><th>License Central</th><th>License DMS DT</th><th>Người import</th><th>Thời gian</th><th>Trạng thái</th></tr></thead><tbody>${state.logs.map(l => {
+          const st = logStats(l);
+          return `<tr><td><strong>${escapeHtml(l.file_name)}</strong>${l.status !== "success" && l.error_message ? `<div style="font-size:11px;color:#b91c1c">${escapeHtml(l.error_message)}</div>` : ""}</td><td>${st ? diffCell(st.dms) : (l.dms_rows ?? "—")}</td><td>${st ? diffCell(st.central) : (l.central_rows ?? "—")}</td><td>${st ? licCell(st.central?.lic, st.max_licenses) : "—"}</td><td>${st ? licCell(st.dms?.dt) : "—"}</td><td>${escapeHtml(importerName(l.imported_by))}</td><td>${formatDate(l.created_at)}</td><td>${l.status === "success" ? '<span class="badge badge-success">Thành công</span>' : '<span class="badge badge-danger">Lỗi</span>'}</td></tr>`;
+        }).join("")}</tbody></table></div>`;
     }
 
     function bindAppEvents() {
@@ -9031,7 +9098,7 @@ function renderProFocM() {
           fetchAllRows("dms_users"),
           fetchAllRows("central_users"),
           isAdmin() ? state.supabase.from("profiles").select("*").order("created_at", { ascending: false }) : Promise.resolve({ data: [], count: 0 }),
-          isAdmin() ? state.supabase.from("import_logs").select("*").order("created_at", { ascending: false }).limit(20) : Promise.resolve({ data: [], count: 0 }),
+          isAdmin() ? state.supabase.from("import_logs").select("*").order("created_at", { ascending: false }).limit(200) : Promise.resolve({ data: [], count: 0 }),
           // Bảng app_settings có thể chưa được tạo ở Supabase — nếu lỗi, Promise.all bên dưới vẫn xử lý an toàn nhờ optional chaining, chỉ giữ Max Licenses mặc định.
           state.supabase.from(LICENSE_SETTINGS_TABLE).select("value").eq("key", LICENSE_SETTINGS_KEY).maybeSingle(),
           state.supabase.from(LICENSE_SETTINGS_TABLE).select("value").eq("key", IMPORTANT_DAYS_KEY).maybeSingle(),   // ngày quan trọng trên lịch Coke
@@ -9116,7 +9183,7 @@ function renderProFocM() {
     function cleanCell(v) {
       if (v === null || v === undefined) return null;
       const s = String(v).trim();
-      return s === "" ? null : s;
+      return (s === "" || s.toUpperCase() === "NULL") ? null : s;   // "NULL" dạng chữ từ SQL export → để trống
     }
     function valueFrom(row, label) {
       const key = findHeader(Object.keys(row), label);
@@ -9144,8 +9211,83 @@ function renderProFocM() {
     }
     // Lấy tên cột bị báo thiếu từ lỗi PostgREST (PGRST204: "Could not find the 'x' column of 't' in the schema cache")
     function missingColumnFrom(error) {
-      const m = String(error?.message || "").match(/find the '([^']+)' column/i) || String(error?.message || "").match(/column "?([a-z0-9_]+)"? of relation .* does not exist/i);
-      return m ? m[1] : null;
+      const txt = [error?.message, error?.details, error?.hint].filter(Boolean).join(" ");
+      const m = txt.match(/find the '([^']+)' column/i) || txt.match(/column "?([a-z0-9_]+\.)?([a-z0-9_]+)"? (of relation .* )?does not exist/i);
+      return m ? (m[2] || m[1]) : null;
+    }
+    // Dò trước các cột của bảng trên Supabase: cột nào chưa có thì đánh dấu để bỏ khi upsert (không làm hỏng import).
+    async function probeColumns(table, fields) {
+      const keys = fields.map(([k]) => k);
+      for (let attempt = 0; attempt < keys.length; attempt++) {
+        const cols = keys.filter(k => !missingColumns[table].has(k));
+        const { error } = await state.supabase.from(table).select(cols.join(",")).limit(1);
+        if (!error) return;
+        const col = missingColumnFrom(error);
+        if (!col || !keys.includes(col) || col === "username") return;   // lỗi khác (quyền, mạng…) → để upsert tự báo
+        missingColumns[table].add(col);
+      }
+    }
+    // Lấy toàn bộ UserName đang có trong bảng (phân trang) để đối chiếu với file.
+    async function fetchUsernames(table) {
+      const out = []; const step = 1000;
+      for (let from = 0; ; from += step) {
+        const { data, error } = await state.supabase.from(table).select("username").order("username", { ascending: true }).range(from, from + step - 1);
+        if (error) throw error;
+        out.push(...data.map(r => r.username));
+        if (data.length < step) break;
+      }
+      return out;
+    }
+    async function deleteUsernames(table, names) {
+      const deleted = [];
+      for (let i = 0; i < names.length; i += 200) {
+        const { data, error } = await state.supabase.from(table).delete().in("username", names.slice(i, i + 200)).select("username");
+        if (error) throw error;
+        (data || []).forEach(r => deleted.push(r.username));
+      }
+      return deleted;
+    }
+    // Đọc toàn bộ bảng (chỉ các cột của FIELDS mà bảng đang có) → Map username → row. Tải song song theo đoạn 1000 dòng.
+    async function fetchRowsCols(table, fields) {
+      const cols = fields.map(([k]) => k).filter(k => !missingColumns[table].has(k)).join(",");
+      const page = (from, withCount) => state.supabase.from(table).select(cols, withCount ? { count: "exact" } : undefined)
+        .order("username", { ascending: true }).range(from, from + FETCH_CHUNK - 1);
+      const first = await page(0, true);
+      if (first.error) throw first.error;
+      const all = [...(first.data || [])], total = first.count ?? all.length, step = (first.data || []).length || FETCH_CHUNK;
+      const offsets = []; for (let o = step; o < total; o += step) offsets.push(o);
+      for (let i = 0; i < offsets.length; i += 4) {
+        const res = await Promise.all(offsets.slice(i, i + 4).map(o => state.supabase.from(table).select(cols).order("username", { ascending: true }).range(o, o + step - 1)));
+        for (const r of res) { if (r.error) throw r.error; all.push(...r.data); }
+      }
+      const map = new Map(); all.forEach(r => map.set(r.username, r));
+      if (map.size < total) throw new Error(`Đọc thiếu dữ liệu ${table} (${map.size}/${total}) — thử lại.`);
+      return map;
+    }
+    // So sánh dữ liệu trước / sau import. "Thay đổi thông tin" bỏ qua các cột chỉ phản ánh hoạt động (login, modified).
+    const DIFF_IGNORE = new Set(["last_login_time", "enterprise_report_last_login_time", "modified_datetime", "updated_at"]);
+    const normCell = v => { const t = v === null || v === undefined ? "" : String(v).trim(); return t.toUpperCase() === "NULL" ? "" : t; };
+    function diffStats(beforeMap, fileRows, deletedSet, fields, licFns) {
+      const table = fields === DMS_FIELDS ? "dms_users" : "central_users";
+      const cmpKeys = fields.map(([k]) => k).filter(k => k !== "username" && !DIFF_IGNORE.has(k) && !missingColumns[table].has(k));
+      let added = 0, changed = 0, unchanged = 0;
+      const afterMap = new Map(beforeMap);
+      deletedSet.forEach(u => afterMap.delete(u));
+      fileRows.forEach(r => {
+        const old = beforeMap.get(r.username);
+        if (!old) added++;
+        else if (cmpKeys.some(k => normCell(old[k]) !== normCell(r[k]))) changed++;
+        else unchanged++;
+        afterMap.set(r.username, { ...old, ...stripCols([r], table)[0] });
+      });
+      const out = { file: fileRows.length, before: beforeMap.size, added, changed, unchanged, stale: beforeMap.size - (fileRows.length - added), deleted: deletedSet.size, after: afterMap.size };
+      for (const [name, fn] of Object.entries(licFns)) {
+        const b = new Set([...beforeMap.values()].filter(fn).map(r => r.username));
+        const a = new Set([...afterMap.values()].filter(fn).map(r => r.username));
+        const inn = [...a].filter(u => !b.has(u)), outt = [...b].filter(u => !a.has(u));
+        out[name] = { before: b.size, after: a.size, in_count: inn.length, out_count: outt.length, in: inn.slice(0, 50), out: outt.slice(0, 50) };
+      }
+      return out;
     }
     const stripCols = (rows, table) => missingColumns[table]?.size ? rows.map(r => { const o = { ...r }; missingColumns[table].forEach(c => delete o[c]); return o; }) : rows;
     async function safeUpsert(table, rows) {
@@ -9193,6 +9335,14 @@ function renderProFocM() {
         if (dmsMap.missing.includes("UserName") || centralMap.missing.includes("UserName")) throw new Error("Không tìm thấy cột UserName trong sheet.");
         const dmsRows = dmsMap.rows, centralRows = centralMap.rows;
         missingColumns.dms_users.clear(); missingColumns.central_users.clear();
+        setStatus("Đang kiểm tra cấu trúc bảng trên Supabase…", 0, 1);
+        await probeColumns("dms_users", DMS_FIELDS);
+        await probeColumns("central_users", CENTRAL_FIELDS);
+        // ---- Chụp dữ liệu TRƯỚC import (để tính thêm mới / thay đổi / xóa và biến động license) ----
+        setStatus("Đang đọc dữ liệu hiện có trên Supabase…", 0, 1);
+        const [dmsBefore, centralBefore] = await Promise.all([
+          fetchRowsCols("dms_users", DMS_FIELDS), fetchRowsCols("central_users", CENTRAL_FIELDS)
+        ]);
         const totalRows = dmsRows.length + centralRows.length;
         const totalSteps = totalRows + 1; // +1 bước ghi lịch sử import
         let done = 0;
@@ -9206,19 +9356,61 @@ function renderProFocM() {
           const centralDone = Math.min(done - dmsRows.length, centralRows.length);
           setStatus(`Đang upsert Central User list (${nf(centralDone)}/${nf(centralRows.length)})…`, done, totalSteps);
         });
-        setStatus("Đang ghi lịch sử import…", totalSteps - 1, totalSteps);
-        const { error: logError } = await state.supabase.from("import_logs").insert({ file_name: file.name, dms_rows: dmsRows.length, central_rows: centralRows.length, imported_by: state.session.user.id, status: "success" });
-        if (logError) throw logError;
-        setStatus("Hoàn tất", totalSteps, totalSteps);
+        // Đồng bộ đầy đủ: import chỉ upsert nên các UserName đã có trong Supabase nhưng KHÔNG còn trong file vẫn nằm lại
+        // (làm số dòng / số license lệch với file). Hỏi để xóa các bản ghi này cho khớp đúng file.
         const notes = [];
+        const deletedSets = { dms_users: new Set(), central_users: new Set() };
+        setStatus("Đang đối chiếu dữ liệu cũ với file…", totalSteps - 1, totalSteps);
+        for (const [table, rows, before, label] of [["dms_users", dmsRows, dmsBefore, "DMS Userlist"], ["central_users", centralRows, centralBefore, "Central User list"]]) {
+          const inFile = new Set(rows.map(r => r.username));
+          const stale = [...before.keys()].filter(u => !inFile.has(u));
+          if (!stale.length) continue;
+          const preview = stale.slice(0, 8).join(", ") + (stale.length > 8 ? `, … (+${nf(stale.length - 8)})` : "");
+          const ok = await confirmDialog({
+            title: `Xóa ${nf(stale.length)} bản ghi ${label} không còn trong file?`,
+            message: `File mới có ${nf(rows.length)} dòng ${label}, nhưng Supabase còn ${nf(stale.length)} UserName cũ không có trong file: ${preview}. Xóa để dữ liệu (và số license) khớp đúng file? Hành động này không thể hoàn tác.`,
+            confirmText: `Xóa ${nf(stale.length)} bản ghi`, cancelText: "Giữ lại"
+          });
+          if (!ok) { notes.push(`${label}: giữ lại <b>${nf(stale.length)}</b> UserName cũ không có trong file (vd: ${escapeHtml(preview)}).`); continue; }
+          try {
+            const deleted = await deleteUsernames(table, stale);
+            deleted.forEach(u => deletedSets[table].add(u));
+            notes.push(deleted.length === stale.length
+              ? `${label}: đã xóa <b>${nf(deleted.length)}</b> UserName cũ không còn trong file.`
+              : `⚠ ${label}: chỉ xóa được ${nf(deleted.length)}/${nf(stale.length)} bản ghi — kiểm tra chính sách RLS DELETE của bảng "${table}".`);
+          } catch (e) { notes.push(`⚠ ${label}: không xóa được bản ghi cũ — ${escapeHtml(e.message)}`); }
+        }
+        // ---- Thống kê biến động, ghi kèm lịch sử import ----
+        const stats = {
+          v: 1,
+          max_licenses: Number(state.settings?.maxLicenses) || null,
+          dms: diffStats(dmsBefore, dmsRows, deletedSets.dms_users, DMS_FIELDS, { dt: isDtLicense, it: isItLicense }),
+          central: diffStats(centralBefore, centralRows, deletedSets.central_users, CENTRAL_FIELDS, { lic: usesLicense, idle: isIdleLicense })
+        };
+        setStatus("Đang ghi lịch sử import…", totalSteps - 1, totalSteps);
+        const logBase = { file_name: file.name, dms_rows: dmsRows.length, central_rows: centralRows.length, imported_by: state.session.user.id, status: "success" };
+        let { error: logError } = await state.supabase.from("import_logs").insert({ ...logBase, stats });
+        if (logError && missingColumnFrom(logError) === "stats") {
+          ({ error: logError } = await state.supabase.from("import_logs").insert(logBase));
+          notes.push(`⚠ Bảng <b>import_logs</b> chưa có cột <b>stats</b> nên số liệu biến động lần này CHƯA được lưu vào lịch sử. Chạy SQL: <code>alter table public.import_logs add column if not exists stats jsonb;</code>`);
+        }
+        if (logError) notes.push(`⚠ Không ghi được lịch sử import: ${escapeHtml(logError.message)}`);
+        setStatus("Hoàn tất", totalSteps, totalSteps);
+        const c = stats.central, d = stats.dms;
+        notes.unshift(`<b>Central User list</b>: +${nf(c.added)} mới, ${nf(c.changed)} thay đổi thông tin, ${nf(c.unchanged)} giữ nguyên, −${nf(c.deleted)} xóa → còn <b>${nf(c.after)}</b> dòng. License: <b>${nf(c.lic.before)} → ${nf(c.lic.after)}</b> (+${nf(c.lic.in_count)} vào / −${nf(c.lic.out_count)} ra)${c.lic.in.length ? ` · vào: ${escapeHtml(c.lic.in.slice(0, 10).join(", "))}${c.lic.in_count > 10 ? "…" : ""}` : ""}${c.lic.out.length ? ` · ra: ${escapeHtml(c.lic.out.slice(0, 10).join(", "))}${c.lic.out_count > 10 ? "…" : ""}` : ""}. Không đăng nhập ≥ ${IDLE_DAYS} ngày: <b>${nf(c.idle.after)}</b>.`,
+          `<b>DMS Userlist</b>: +${nf(d.added)} mới, ${nf(d.changed)} thay đổi thông tin, ${nf(d.unchanged)} giữ nguyên, −${nf(d.deleted)} xóa → còn <b>${nf(d.after)}</b> dòng. License DT: ${nf(d.dt.before)} → ${nf(d.dt.after)}; License IT: ${nf(d.it.before)} → ${nf(d.it.after)}.`);
+        const filled = (rows, key) => rows.filter(r => r[key]).length;
+        if (!missingColumns.central_users.has("last_login_time")) notes.push(`Central Last Login Time: <b>${nf(filled(centralRows, "last_login_time"))}</b>/${nf(centralRows.length)} dòng có dữ liệu.`);
+        if (!missingColumns.central_users.has("enterprise_report_last_login_time")) notes.push(`Enterprise Report Last Login Time: <b>${nf(filled(centralRows, "enterprise_report_last_login_time"))}</b>/${nf(centralRows.length)} dòng có dữ liệu (còn lại là NULL trong file — chưa từng đăng nhập Enterprise Report).`);
         if (dmsMap.missing.length) notes.push(`DMS User list thiếu cột: <b>${dmsMap.missing.map(escapeHtml).join(", ")}</b> (để trống).`);
         if (centralMap.missing.length) notes.push(`Central User list thiếu cột: <b>${centralMap.missing.map(escapeHtml).join(", ")}</b> (để trống).`);
         if (dmsMap.extra.length) notes.push(`DMS User list có cột chưa dùng: ${dmsMap.extra.map(escapeHtml).join(", ")}.`);
         if (centralMap.extra.length) notes.push(`Central User list có cột chưa dùng: ${centralMap.extra.map(escapeHtml).join(", ")}.`);
         ["dms_users", "central_users"].forEach(t => { if (missingColumns[t].size) notes.push(`⚠ Bảng Supabase <b>${t}</b> chưa có cột <b>${[...missingColumns[t]].map(escapeHtml).join(", ")}</b> nên dữ liệu cột này CHƯA được lưu. Chạy SQL: <code>${[...missingColumns[t]].map(c => `alter table public.${t} add column if not exists ${escapeHtml(c)} text;`).join(" ")}</code> rồi import lại.`); });
+        const hasWarn = notes.some(n => n.startsWith("⚠"));
         if (status) status.innerHTML = renderImportResult("success", "Import thành công",
-          `Đã upsert <b>${nf(dmsRows.length)}</b> dòng <b>DMS Userlist</b> và <b>${nf(centralRows.length)}</b> dòng <b>Central User list</b>. Dòng trùng UserName đã được cập nhật đè.${notes.length ? `<ul style="margin:8px 0 0 18px;padding:0">${notes.map(n => `<li>${n}</li>`).join("")}</ul>` : ""}`);
-        toast(missingColumns.central_users.size || missingColumns.dms_users.size ? "Import xong — có cột chưa có trong Supabase, xem chi tiết." : "Import masterdata thành công.", missingColumns.central_users.size || missingColumns.dms_users.size ? "error" : "success"); await loadData();
+          `Đã upsert <b>${nf(dmsRows.length)}</b> dòng <b>DMS Userlist</b> và <b>${nf(centralRows.length)}</b> dòng <b>Central User list</b>.<ul style="margin:8px 0 0 18px;padding:0">${notes.map(n => `<li>${n}</li>`).join("")}</ul>`);
+        toast(hasWarn ? "Import xong — có cảnh báo, xem chi tiết." : "Import masterdata thành công.", hasWarn ? "error" : "success"); await loadData();
       } catch (error) {
         try { await state.supabase.from("import_logs").insert({ file_name: file.name, imported_by: state.session.user.id, status: "error", error_message: error.message }); } catch (_) {}
         if (status) status.innerHTML = renderImportResult("error", "Import thất bại", escapeHtml(error.message));
