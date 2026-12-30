@@ -4582,6 +4582,7 @@ async function saveRecord(event){
     if (skipped.length) toast("Đã lưu, nhưng cột " + skipped.join(", ") + " chưa có trong database nên chưa được lưu. Hãy chạy file SQL bổ sung cột.", "error");
     else if (!(attRes && attRes.fail.length)) toast((kind === "backlog" ? "Đã lưu backlog" : "Đã lưu task") + (attRes && attRes.ok ? " · đã tải lên " + attRes.ok + " tệp" : ""), "good");
   } catch (e) {
+    if (/jtm_(backlogs|tasks)_priority_check/.test(String((e && e.message) || ""))) { toast("Database chưa cho phép mức ưu tiên \"" + payload.priority + "\". Hãy chạy file fix_priority_check.sql trong Supabase SQL Editor rồi bấm Lưu lại.", "error"); return; }
     toast("Không thể lưu: " + ((e && e.message) || e), "error");
   } finally {
     state.saving = false;
